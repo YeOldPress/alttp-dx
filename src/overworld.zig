@@ -2383,12 +2383,15 @@ pub export fn LoadOverworldFromDungeon() callconv(.c) void {
 
     const dr = vars.dungeon_room_index.*;
     // Booting outdoors for a picture: where the flute's bird drops Link.
+    // Used once: later trips outdoors go where the game sends them.
     if (preview_boot.bird) |b| {
+        preview_boot.bird = null;
         Overworld_LoadBirdTravelPos(b);
         snapCameraX();
         return;
     }
     if (preview_boot.spot) |sp| {
+        preview_boot.spot = null;
         previewLoadSpot(sp);
         snapCameraX();
         return;

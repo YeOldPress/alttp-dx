@@ -195,20 +195,36 @@ pub fn afterReceive(block: []u8) void {
 /// the Boomerang!" (the fairy gives it without), the Fire Shield's is the
 /// Mirror Shield's, and the Fighter's Sword's is the smiths' "we can't make
 /// it any stronger". The silver arrows and a boss's heart container have
-/// none, since the fairy and the boss fight do the talking. Each gets the
-/// nearest the game has (message numbers as the game counts them, one less
-/// than dialogue.txt's): 119 "Your sword is stronger!", 144 "Your shield
-/// is improved!", 145 "These are the Silver Arrows", 345 "You found a
-/// Heart Container!", or none for the Fighter's Sword.
+/// none, since the fairy and the boss fight do the talking, and neither do
+/// the bottles that come with a bee, a fairy or a golden bee, which the
+/// game only ever fills once Link has the bottle. Each gets the nearest the
+/// game has (message numbers as the game counts them, one less than
+/// dialogue.txt's): 119 "Your sword is stronger!" for the Golden Sword and
+/// the Fighter's Sword, as the Tempered and Master Swords have, 144 "Your
+/// shield is improved!", 145 "These are the Silver Arrows", 345 "You found
+/// a Heart Container!", 107 "This is a Magic Bottle!". The Fighter's Shield
+/// keeps having none: the game has no line for it, and the Fire Shield's
+/// talks of fireballs.
 pub fn message(j: u8, msg: i16) i16 {
     return switch (j) {
-        0x03 => 119,
+        0x03, 0x49 => 119,
         0x05 => 144,
-        0x49 => -1,
         0x3b => 145,
         0x3e => 345,
+        0x3c, 0x3d, 0x48 => 107,
         else => msg,
     };
+}
+
+test "every sword says a sword's text, and every filled bottle a bottle's" {
+    // The Tempered and Master Swords have it in the game's own table.
+    var block: [0x500]u8 = @splat(0);
+    try testing.expectEqual(@as(i16, 119), message(byteIn(.progressive_sword, &block), -1));
+    block[kSword] = 3;
+    try testing.expectEqual(@as(i16, 119), message(byteIn(.progressive_sword, &block), 82));
+    for ([_]u8{ 0x3c, 0x3d, 0x48 }) |j| try testing.expectEqual(@as(i16, 107), message(j, -1));
+    try testing.expectEqual(@as(i16, 98), message(0x07, 98));
+    try testing.expectEqual(@as(i16, -1), message(0x04, -1));
 }
 
 const testing = std.testing;

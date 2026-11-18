@@ -32,6 +32,11 @@ pub fn seed() u64 {
     return g_seed;
 }
 
+/// The settings the seed being played was made with.
+pub fn config() Config {
+    return g_world.cfg;
+}
+
 /// Makes seed `s`'s placement the one being played. False when it won't
 /// fill (which a seed that ever made a file never does: the fill is the
 /// same every time).

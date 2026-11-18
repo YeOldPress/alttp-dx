@@ -41,7 +41,10 @@ For working on ALTTP-DX rather than playing it.
   item's name (`progressive_sword`, worked out from what Link has then), up
   to eight separated by `;`. It's a way to see what a receipt shows and does
   (`ROOM=4|RANDO=5|RECEIVE=0x4e@100:chest` with `215` is half magic and
-  its HUD). And
+  its HUD). With `RANDO=n`, `TRACKER=panel` (or `overlay`, `window`, `off`)
+  saves the frame at twice its size with the item tracker as it's placed,
+  the way `--emu-render` does a seed's, and `TRACKER_OPTS="Size=compact"`
+  sets its options the same way. And
   `SET="Graphics.Particles=0;General.ExtendedAspectRatio=16:9"` overrides
   settings from the ini for that picture.
 - `zelda3 --preview "<options>" <script> <out.bmp>` is the same from

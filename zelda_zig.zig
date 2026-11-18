@@ -33,6 +33,7 @@ comptime {
     _ = @import("src/pad_names.zig");
     _ = @import("src/menu_window.zig");
     _ = @import("src/menu_news.zig");
+    _ = @import("src/menu_rando.zig");
     _ = @import("src/setting_previews.zig");
     _ = @import("src/rando/test_all.zig");
     _ = @import("src/zip.zig");
@@ -64,6 +65,7 @@ comptime {
     _ = @import("src/emu.zig");
     _ = @import("src/rando.zig");
     _ = @import("src/tracker.zig");
+    _ = @import("src/tracker_native.zig");
     _ = @import("src/msu1.zig");
     _ = @import("src/seed_info.zig");
     _ = @import("src/pad_art.zig");

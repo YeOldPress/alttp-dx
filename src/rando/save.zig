@@ -14,7 +14,7 @@
 //!   0x4f2 'X'   the marker: this file is randomized
 //!   0x4f3       the format version, kVersion
 //!   0x4f4       the seed, a u64, little-endian (8 bytes)
-//!   0x4fc       settings, two bytes, zero for now
+//!   0x4fc       settings, two bytes (Settings): zero is VT's defaults
 //!
 //! The seed is a u64 because that's what the generator takes, so every seed
 //! there is fits, and one typed in is the one played. There's room for it.
@@ -22,9 +22,15 @@
 //! way that puts things elsewhere for the same seed, the version goes up and
 //! an older file can be told apart instead of quietly getting a different
 //! world.
+//!
+//! The settings bytes say what the file was made with (the item placement
+//! and accessibility, all that can be chosen so far), so it plays with those
+//! however it's loaded. Zero is VT's defaults, which every file made before
+//! there was a choice has, so they needed no new version.
 const std = @import("std");
 const game = @import("game.zig");
 const open_mode = @import("open_mode.zig");
+const world = @import("world.zig");
 
 pub const kOffset = 0x4f1;
 pub const kMagic = [2]u8{ 'R', 'X' };
@@ -46,9 +52,64 @@ pub const Info = struct {
     settings: [2]u8 = .{ 0, 0 },
 };
 
+/// The settings a seed can be made with, out of the Config the logic reads.
+/// Everything else in it is fixed for now.
+pub const Settings = struct {
+    item_placement: ItemPlacement = .advanced,
+    accessibility: Accessibility = .items,
+
+    pub const ItemPlacement = @FieldType(world.Config, "item_placement");
+    pub const Accessibility = @FieldType(world.Config, "accessibility");
+
+    /// As the save block keeps them: the first byte's bit 0 is the item
+    /// placement (0 advanced, 1 basic), and bits 1 and 2 the accessibility
+    /// (0 items, 1 locations, 2 none). Every other bit is zero.
+    pub fn encode(self: Settings) [2]u8 {
+        const placement: u8 = switch (self.item_placement) {
+            .advanced => 0,
+            .basic => 1,
+        };
+        const access: u8 = switch (self.accessibility) {
+            .items => 0,
+            .locations => 1,
+            .none => 2,
+        };
+        return .{ placement | access << 1, 0 };
+    }
+
+    /// The settings `bytes` say, or null when they say something this
+    /// version doesn't know.
+    pub fn decode(bytes: [2]u8) ?Settings {
+        if (bytes[0] & ~@as(u8, 0b111) != 0 or bytes[1] != 0) return null;
+        return .{
+            .item_placement = if (bytes[0] & 1 != 0) .basic else .advanced,
+            .accessibility = switch (bytes[0] >> 1) {
+                0 => .items,
+                1 => .locations,
+                2 => .none,
+                else => return null,
+            },
+        };
+    }
+
+    /// The Config a seed is made with under these settings.
+    pub fn config(self: Settings) world.Config {
+        return .{ .item_placement = self.item_placement, .accessibility = self.accessibility };
+    }
+};
+
 /// The seed for the next new file made at the file select, when a
-/// randomized game has been asked for. Taken by the first new file.
+/// randomized game has been asked for. Taken by the first new file, with
+/// pending_settings.
 pub var pending_seed: ?u64 = null;
+/// The settings that seed is made with.
+pub var pending_settings: Settings = .{};
+
+/// Asks for the next new file to be seed `s`, made with `settings`.
+pub fn setPending(s: u64, settings: Settings) void {
+    pending_seed = s;
+    pending_settings = settings;
+}
 
 /// What `block` (a save block, 0x500 bytes from $7EF000) says, or null when
 /// it isn't a randomized file.
@@ -93,12 +154,14 @@ pub fn parseSeed(text: []const u8) ?u64 {
 /// nothing was pending or the seed won't fill.
 pub fn setUpNewFile(block: []u8) bool {
     const s = pending_seed orelse return false;
+    const settings = pending_settings;
     pending_seed = null;
-    if (!startSeed(s)) {
+    pending_settings = .{};
+    if (!startSeed(s, settings)) {
         std.debug.print("Randomizer: seed {d} would not fill; this file is an ordinary one\n", .{s});
         return false;
     }
-    write(block, .{ .seed = s });
+    write(block, .{ .seed = s, .settings = settings.encode() });
     open_mode.applyNewFile(block);
     return true;
 }
@@ -113,33 +176,40 @@ pub const Sync = enum {
     same_seed,
     /// A randomized file, whose seed is now the one being played.
     started,
-    /// A randomized file this can't play (another format, or a seed that
-    /// won't fill): it plays as the ordinary game.
+    /// A randomized file this can't play (another format, settings this
+    /// version doesn't know, or a seed that won't fill): it plays as the
+    /// ordinary game.
     unplayable,
 };
 
 /// Switches randomized play to match the file in `block`, just loaded:
-/// on with its seed if it's a randomized file, off if it isn't.
+/// on with its seed and settings if it's a randomized file, off if it isn't.
 pub fn syncWithFile(block: []const u8) Sync {
     const info = read(block) orelse {
         const was = game.active();
         game.stop();
         return if (was) .stopped else .ordinary;
     };
-    if (info.version != kVersion) {
+    const settings = if (info.version == kVersion) Settings.decode(info.settings) else null;
+    if (settings == null) {
         game.stop();
         return .unplayable;
     }
-    if (game.active() and game.seed() == info.seed) return .same_seed;
-    return if (startSeed(info.seed)) .started else blk: {
+    if (playing(info.seed, settings.?)) return .same_seed;
+    return if (startSeed(info.seed, settings.?)) .started else blk: {
         game.stop();
         break :blk .unplayable;
     };
 }
 
-fn startSeed(s: u64) bool {
-    if (game.active() and game.seed() == s) return true;
-    return game.start(s, .{});
+/// Whether seed `s` with `settings` is the one being played already.
+fn playing(s: u64, settings: Settings) bool {
+    return game.active() and game.seed() == s and std.meta.eql(game.config(), settings.config());
+}
+
+fn startSeed(s: u64, settings: Settings) bool {
+    if (playing(s, settings)) return true;
+    return game.start(s, settings.config());
 }
 
 const testing = std.testing;
@@ -218,4 +288,64 @@ test "a new file takes the pending seed once, and loading switches play on and o
     future[kVersionAt] = kVersion + 1;
     try testing.expectEqual(Sync.unplayable, syncWithFile(&future));
     try testing.expect(!game.active());
+}
+
+test "settings round-trip, and zeroed bytes are VT's defaults" {
+    try testing.expectEqual(Settings{}, Settings.decode(.{ 0, 0 }).?);
+    try testing.expectEqual([2]u8{ 0, 0 }, (Settings{}).encode());
+    try testing.expect(std.meta.eql((Settings{}).config(), world.Config{}));
+    for ([_]Settings.ItemPlacement{ .advanced, .basic }) |p| {
+        for ([_]Settings.Accessibility{ .items, .locations, .none }) |a| {
+            const s = Settings{ .item_placement = p, .accessibility = a };
+            try testing.expectEqual(s, Settings.decode(s.encode()).?);
+            const cfg = s.config();
+            try testing.expectEqual(p, cfg.item_placement);
+            try testing.expectEqual(a, cfg.accessibility);
+        }
+    }
+    // What this version can't have written.
+    try testing.expectEqual(@as(?Settings, null), Settings.decode(.{ 0b110, 0 }));
+    try testing.expectEqual(@as(?Settings, null), Settings.decode(.{ 0b1000, 0 }));
+    try testing.expectEqual(@as(?Settings, null), Settings.decode(.{ 0, 1 }));
+}
+
+test "a file plays with the settings it was made with" {
+    defer game.stop();
+    var basic_file: [0x500]u8 = @splat(0);
+    const basic = Settings{ .item_placement = .basic, .accessibility = .locations };
+    setPending(7, basic);
+    try testing.expect(setUpNewFile(&basic_file));
+    // Used up with the seed: the next file would be made with the defaults.
+    try testing.expectEqual(Settings{}, pending_settings);
+    try testing.expectEqual(basic, Settings.decode(read(&basic_file).?.settings).?);
+    try testing.expect(std.meta.eql(basic.config(), game.config()));
+
+    // The same seed made with the defaults is another world, and loading
+    // each switches to it.
+    var plain_seed: [0x500]u8 = @splat(0);
+    write(&plain_seed, .{ .seed = 7 });
+    try testing.expectEqual(Sync.started, syncWithFile(&plain_seed));
+    try testing.expect(std.meta.eql(world.Config{}, game.config()));
+    try testing.expectEqual(Sync.started, syncWithFile(&basic_file));
+    try testing.expect(std.meta.eql(basic.config(), game.config()));
+    try testing.expectEqual(Sync.same_seed, syncWithFile(&basic_file));
+
+    // Settings from a later version play as nothing at all.
+    var future = basic_file;
+    future[kSettingsAt + 1] = 1;
+    try testing.expectEqual(Sync.unplayable, syncWithFile(&future));
+    try testing.expect(!game.active());
+}
+
+test "every choice of settings makes seeds that can be finished" {
+    const fill = @import("fill.zig");
+    for ([_]Settings.ItemPlacement{ .advanced, .basic }) |p| {
+        for ([_]Settings.Accessibility{ .items, .locations, .none }) |a| {
+            var s: u64 = 1;
+            while (s <= 8) : (s += 1) {
+                var w = try fill.generate(s, (Settings{ .item_placement = p, .accessibility = a }).config());
+                try testing.expect(fill.beatable(&w));
+            }
+        }
+    }
 }

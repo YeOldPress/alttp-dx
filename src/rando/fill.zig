@@ -366,6 +366,11 @@ const Gen = struct {
         var trash = List{};
         junkPool(&trash);
 
+        // The three hearts Link starts with, as the three Boss Heart
+        // Containers VT's Randomizer pre-collects (its bomb and arrow
+        // capacity upgrades there no rule asks about). Only basic placement's
+        // hasHealth counts them.
+        for (0..3) |_| w.pre_collected.add(.boss_heart_container);
         if (w.cfg.mode != .standard) w.pre_collected.add(.rescue_zelda);
 
         // Misery Mire and Turtle Rock open with their own medallions (VT
@@ -418,10 +423,25 @@ const Gen = struct {
             nice.appendAll(armors.slice());
         }
         // The uncle's sword and the Master Sword are needed; the other two
-        // are nice to have.
+        // are nice to have. Basic placement's bosses want the Tempered Sword
+        // too, so it goes back in with them (VT's region.requireBetterSword,
+        // which World.php sets for basic).
+        const basic = w.cfg.item_placement == .basic;
         if (swords.pop()) |_| advancement.add(.uncle_sword);
         if (swords.pop()) |s| advancement.add(s);
+        if (basic) if (swords.pop()) |s| advancement.add(s);
         nice.appendAll(swords.slice());
+        // Basic placement keeps a Skull Woods key in the Pinball Room (VT's
+        // region.forceSkullWoodsKey).
+        if (basic) {
+            for (dungeon.slice(), 0..) |it, i| {
+                if (it != .key_d3) continue;
+                std.mem.copyForwards(Item, dungeon.buf[i .. dungeon.len - 1], dungeon.buf[i + 1 .. dungeon.len]);
+                dungeon.len -= 1;
+                w.placed[@backingInt(Loc.skull_woods_pinball_room)] = .key_d3;
+                break;
+            }
+        }
         // One bottle's needed.
         if (bottles.pop()) |b| advancement.add(b);
         nice.appendAll(bottles.slice());

@@ -360,6 +360,10 @@ pub const Items = struct {
         return base + base * bottles >= bars;
     }
 
+    /// Whether the hearts found add up to `minimum`, a quarter for a piece
+    /// and one for a container, as VT's ItemCollection.hasHealth sums each
+    /// health item's power: the three Link starts with don't count. Only
+    /// basic item placement asks.
     pub fn hasHealth(self: *const Items, minimum: f32) bool {
         return self.heartCount(0) >= minimum;
     }

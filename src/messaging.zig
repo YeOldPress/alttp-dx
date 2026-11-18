@@ -9,6 +9,7 @@ const rtl_types = @import("zelda_rtl_types.zig");
 const features = @import("features.zig");
 const preview_boot = @import("preview_boot.zig");
 const rando_save = @import("rando/save.zig");
+const rando_texts = @import("rando/texts.zig");
 const main_mod = @import("main.zig");
 const util = @import("util.zig");
 const tables = @import("messaging_tables.zig");
@@ -2311,6 +2312,13 @@ pub export fn Text_InitVwfState() callconv(.c) void {
     vars.vwf_line_ptr.* = 0;
 }
 
+/// Whether the game's text is the US one from the ROM it runs (the first
+/// language in the assets, with the original command encoding): the one
+/// rando/texts.zig can write lines in.
+pub fn textIsUs() bool {
+    return g_zenv.dialogue_flags == 0;
+}
+
 /// Not declared in messaging.h, but non-static in the C.
 pub export fn Text_DecodeCmd(a_in: u8, src: [*]const u8) callconv(.c) u32 {
     var a = a_in;
@@ -2352,7 +2360,17 @@ pub export fn Text_LoadCharacterBuffer() callconv(.c) void {
     const dialogue = util.FindIndexInMemblk(g_zenv.dialogue_blk, 1);
     const text_str = util.FindIndexInMemblk(dialogue, vars.dialogue_message_index.*);
     var src = text_str.ptr.?;
-    const src_end = src + text_str.size;
+    var src_end = src + text_str.size;
+    // While randomized, a line that names the item the game gives there is
+    // written again around the item given instead (rando/texts.zig), in the
+    // US text only.
+    if (textIsUs()) {
+        const widths = util.FindIndexInMemblk(g_zenv.dialogue_font_blk, 1);
+        if (rando_texts.build(vars.dialogue_message_index.*, widths.ptr.?[0..widths.size])) |msg| {
+            src = msg.ptr;
+            src_end = msg.ptr + msg.len;
+        }
+    }
     var dst = vars.messaging_text_buffer;
     while (@intFromPtr(src) < @intFromPtr(src_end)) {
         const c = src[0];

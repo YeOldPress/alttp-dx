@@ -1,16 +1,60 @@
 # Randomizer
 
-ALTTP-DX plays seeds from [alttpr.com](https://alttpr.com), the A Link to the
-Past randomizer, with an item tracker that follows along by itself.
+ALTTP-DX has two randomizers. The **built-in** one makes seeds itself and
+plays them in the game proper, everything this port adds (widescreen,
+lighting, MSU packs) included. Seeds from [alttpr.com](https://alttpr.com),
+the A Link to the Past randomizer, play in a SNES emulator built into the
+game. Either way an item tracker follows along by itself.
 
-## Getting a seed going
+## The built-in randomizer
+
+Press **Randomizer** (under Play), then **Built-in**.
+
+- **Seed**: a number. **Roll a New Seed** picks one; **Type a Seed** takes one
+  (the same seed and settings always make the same game).
+- **Item Placement**: Advanced, or Basic, which keeps progress gentler (more
+  hearts before the later dungeons, the Tempered Sword before the bosses that
+  want it).
+- **Accessibility**: 100% Inventory (every item can be had), 100% Locations
+  (every location can be reached), or Beatable Only.
+- **Save Spoiler Log** writes where everything is to `spoiler-<seed>.txt`
+  beside zelda3.ini.
+- **Play** starts the game. Make a new file at the file select and it's that
+  seed; it says so under the files. A randomized file keeps its seed for
+  good, so it can be saved, quit and continued like any other, and files
+  already made play as they were.
+
+From a terminal, `zelda3 --rando <seed>` (or `--rando random`) does the same,
+and `zelda3 tools rando <seed>` prints the spoiler.
+
+What it is: the [VT randomizer](https://github.com/sporchia/alttp_vt_randomizer)'s
+logic, the one alttpr.com runs, ported to this game: its Open mode with no
+glitches, the normal item pool, the goal Ganon, and seven crystals for Ganon's
+Tower and for Ganon. Every one of its 216 locations gives the seed's item:
+chests, heart pieces (showing the item they hold), bosses, NPCs, the
+tablets, the pedestal, the digging spots and the Chest Game. The game starts
+in Link's house in daylight with the castle optional, keys, maps and
+compasses stay in their own dungeons, and the swords, shields, mail, gloves
+and bow are progressive. In the item menu, Y switches between the shovel and
+the flute, the mushroom and the powder, and the two boomerangs, once both
+have been found, as on alttpr.com.
+
+How it differs from alttpr.com: a seed number doesn't make the same game as
+there (the placement is this port's own, from the same rules); pendants stay
+pendants and crystals crystals, shuffled among their own dungeons; Misery
+Mire and Turtle Rock open with their usual medallions; shops are as in the
+original; there are no hint tiles; King Zora and the bottle merchant say what
+they're selling before you pay; once Sahasrahla marks the map, each pendant's
+marker shows its real color; and its other modes and options (Standard,
+Inverted, keysanity, swordless, other goals) aren't here yet.
+
+## Getting an alttpr.com seed going
 
 1. On alttpr.com, generate a seed from the **Japanese 1.0 ROM** (MD5
    `03a63945398191337e896e5771f77173`), the one the randomizer is built on,
    and save the `.sfc` it gives you.
 2. Start the game, press **Randomizer** (under Play), then **ALTTPR.COM
-   Randomizer**. **Built-In Randomizer** beside it is greyed out: that one is
-   coming soon.
+   Randomizer**.
 3. Drag the seed onto the window. Or skip steps 2 and 3 with `zelda3 seed.sfc`,
    which opens straight on the seed.
 4. Press **Play This Seed**, or Start.
@@ -85,6 +129,11 @@ draws its icons and maps from the seed, so it looks like the game. It goes
 beside the game (either side), over it, in a window of its own, or nowhere.
 T switches between those while playing, and closing the tracker's window puts
 it back beside the game.
+
+The built-in randomizer gets the same tracker, with the same options, while a
+randomized file is being played (from the moment it's loaded until you're back
+at the file select), drawn from the game's own graphics. Its prizes show the
+same way, once you have the dungeon's map unless the options say otherwise.
 
 The **large** layout, the default:
 

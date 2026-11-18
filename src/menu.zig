@@ -18,6 +18,8 @@ const menu_music = @import("menu_music.zig");
 const pad_names = @import("pad_names.zig");
 const menu_window = @import("menu_window.zig");
 const menu_news = @import("menu_news.zig");
+const menu_rando = @import("menu_rando.zig");
+const rando_save = @import("rando/save.zig");
 const setting_previews = @import("setting_previews.zig");
 const release_notes = @import("release_notes");
 const tools_ops = @import("tools_ops.zig");
@@ -815,8 +817,9 @@ const kQuitStay = 1;
 
 /// The launcher is a short menu and the screens it opens: the two lists of
 /// settings, and the randomizer's pages (a choice of randomizer, then the
-/// ALTTPR.COM page seeds are dropped on, and what a seed says about itself).
-const Screen = enum { main, settings, features, controls, achievements, hub, alttpr, details, music, tools, news };
+/// built-in one's seed and settings, or the ALTTPR.COM page seeds are
+/// dropped on and what a seed says about itself).
+const Screen = enum { main, settings, features, controls, achievements, hub, alttpr, details, music, tools, news, rando };
 
 /// Where the FEATURES heading sits, so the two lists are slices of the one
 /// schema instead of separate tables that could drift out of step with it.
@@ -856,7 +859,7 @@ fn screenRange(screen: Screen) struct { from: usize, to: usize } {
         .settings => .{ .from = 0, .to = kFeaturesStart },
         .features => .{ .from = kFeaturesStart, .to = kRandomizerStart },
         .alttpr => .{ .from = kRandomizerStart, .to = kControlsStart },
-        .main, .controls, .achievements, .hub, .details, .music, .tools, .news => .{ .from = 0, .to = 0 },
+        .main, .controls, .achievements, .hub, .details, .music, .tools, .news, .rando => .{ .from = 0, .to = 0 },
     };
 }
 
@@ -1935,7 +1938,7 @@ fn msuProgressText(buf: []u8) struct { doing: []const u8, frac: f32 } {
     return .{ .doing = doing, .frac = frac };
 }
 
-/// The randomizer page's two choices. Only one exists yet.
+/// The randomizer page's two choices.
 const kHubItems = [_][]const u8{ "BUILT-IN RANDOMIZER", "ALTTPR.COM RANDOMIZER" };
 const kHubBuiltIn = 0;
 const kHubAlttpr = 1;
@@ -2024,7 +2027,7 @@ const View = struct {
 
 fn listIndex(sc: Screen) usize {
     return switch (sc) {
-        .main, .settings, .controls, .achievements, .hub, .details, .music, .tools, .news => 0,
+        .main, .settings, .controls, .achievements, .hub, .details, .music, .tools, .news, .rando => 0,
         .features => 1,
         .alttpr => 2,
     };
@@ -2140,6 +2143,19 @@ pub fn screenshot(alloc: std.mem.Allocator, which: []const u8, path: [*:0]const 
         if (std.c.getenv("NEWS_TOP")) |t| menu_news.scrollForShot(std.fmt.parseInt(usize, std.mem.span(t), 10) catch 0);
     }
     defer if (screen == .news) menu_news.close();
+    // RANDO_SEED=n, RANDO_ROW=roll (or type_seed, placement, accessibility,
+    // spoiler, play), RANDO_BASIC=1 and RANDO_ACCESS=locations (or none)
+    // set up the Built-in Randomizer screen; RANDO_TYPED=123 has a seed
+    // being typed.
+    if (screen == .rando) {
+        menu_rando.open();
+        const s = if (std.c.getenv("RANDO_SEED")) |t| std.fmt.parseInt(u64, std.mem.span(t), 10) catch 1 else 1;
+        var st: rando_save.Settings = .{};
+        if (std.c.getenv("RANDO_BASIC") != null) st.item_placement = .basic;
+        if (std.c.getenv("RANDO_ACCESS")) |t| st.accessibility = std.meta.stringToEnum(rando_save.Settings.Accessibility, std.mem.span(t)) orelse .items;
+        const row = if (std.c.getenv("RANDO_ROW")) |t| std.meta.stringToEnum(menu_rando.Row, std.mem.span(t)) else null;
+        menu_rando.setForShot(s, st, row, if (std.c.getenv("RANDO_TYPED")) |t| std.mem.span(t) else null);
+    }
     // PREVIEWS=1 shows the Settings pictures, waiting for any not yet taken.
     if (std.c.getenv("PREVIEWS") != null and screen == .settings) setting_previews.startAndWait();
     defer if (std.c.getenv("PREVIEWS") != null) setting_previews.stop();
@@ -2227,6 +2243,7 @@ fn drawOnCanvas(renderer: *c.SDL_Renderer, ini: *const Ini, v: View) void {
         // Music and the tools in the menu are the modern style's alone.
         .main, .music, .tools, .news => drawMain(renderer, v),
         .hub => drawHub(renderer, v),
+        .rando => menu_rando.drawRetro(renderer, pageTime()),
         .controls => drawControls(renderer, ini, v),
         .achievements => drawAchievements(renderer, v),
         .details => {
@@ -2464,6 +2481,7 @@ fn drawModern(page: *const start_page.Page, ini: *const Ini, v: View) void {
         .settings => "Settings",
         .features => "Features",
         .hub => "Randomizer",
+        .rando => "Built-in Randomizer",
         .controls => "Controls",
         .achievements => "Achievements",
         .alttpr => "ALTTPR.com",
@@ -2487,6 +2505,7 @@ fn drawModern(page: *const start_page.Page, ini: *const Ini, v: View) void {
         .achievements => drawModernAchievements(page, v),
         .controls => drawModernControls(page, ini, v),
         .hub => drawModernHub(page, v),
+        .rando => menu_rando.draw(page, t),
         .details => {
             setMsuGamePath(ini);
             drawModernDetails(page, v);
@@ -2528,6 +2547,7 @@ fn subHints(v: View, out: *[5]start_page.Hint) []const start_page.Hint {
     const back = H{ .key = "B / Esc", .action = "Back" };
     if (v.screen == .music) return menu_music.hints(out);
     if (v.screen == .news) return menu_news.hints(out);
+    if (v.screen == .rando) return menu_rando.hints(out);
     const list: []const H = switch (v.screen) {
         .settings, .features => &.{ change, .{ .key = "Y / I", .action = "More info" }, save, back },
         .alttpr => &.{ change, .{ .key = "Start", .action = "Play" }, save, back },
@@ -2539,7 +2559,7 @@ fn subHints(v: View, out: *[5]start_page.Hint) []const start_page.Hint {
             &.{ .{ .key = "A / Enter", .action = "Change" }, save, back },
         .details => &.{ .{ .key = "\xe2\x86\x91 \xe2\x86\x93", .action = "Scroll" }, .{ .key = "A / Enter", .action = if (g_spoilers) "Hide spoilers" else "Show spoilers" }, back },
         .tools => &.{ .{ .key = "\xe2\x86\x91 \xe2\x86\x93 \xe2\x86\x90 \xe2\x86\x92", .action = "Move" }, .{ .key = "A / Enter", .action = "Pick" }, .{ .key = "Wheel", .action = "Scroll activity" }, back },
-        .main, .music, .news => &.{},
+        .main, .music, .news, .rando => &.{},
     };
     @memcpy(out[0..list.len], list);
     return out[0..list.len];
@@ -2905,10 +2925,10 @@ fn drawModernControls(page: *const start_page.Page, ini: *const Ini, v: View) vo
 fn drawModernHub(page: *const start_page.Page, v: View) void {
     const t = pageTime();
     const names = [_][]const u8{ "Built-in", "ALTTPR.com" };
-    const subs = [_][]const u8{ "Coming soon", "Play a seed from alttpr.com" };
-    for (names, 0..) |name, i| page.card(hubRect(i), name, subs[i], v.cursor == i, i == kHubBuiltIn, t);
+    const subs = [_][]const u8{ "Generate a seed and play it here", "Play a seed from alttpr.com" };
+    for (names, 0..) |name, i| page.card(hubRect(i), name, subs[i], v.cursor == i, i == kHubBuiltIn, false, t);
     const p = &page.paint;
-    const line = "Seeds are made on alttpr.com and played here in a SNES emulator.";
+    const line = "Built-in seeds play in this port. Seeds from alttpr.com play in a SNES emulator.";
     p.textCentered(.body, start_page.kW / 2, 418, P.kDim, line);
 }
 
@@ -2976,6 +2996,7 @@ fn drawHeader(renderer: *c.SDL_Renderer, screen: Screen) void {
         .settings => "SETTINGS",
         .features => "FEATURES",
         .hub => "RANDOMIZER",
+        .rando => "BUILT-IN RANDOMIZER",
         .controls => "CONTROLS",
         .achievements => "ACHIEVEMENTS",
         .alttpr => "ALTTPR.COM",
@@ -3336,18 +3357,16 @@ fn ctlFinish(ini: *Ini, device: controls.Device, name: []const u8, dirty: *bool)
     return "";
 }
 
-/// The choice of randomizer: the built-in one, still to come, and seeds
-/// from alttpr.com.
+/// The choice of randomizer: the built-in one, and seeds from alttpr.com.
 fn drawHub(renderer: *c.SDL_Renderer, v: View) void {
     const cx: f32 = kWindowW / 2;
     for (kHubItems, 0..) |label, i| {
         const r = hubRect(i);
         const selected = v.cursor == i;
-        const soon = i == kHubBuiltIn;
-        drawButton(renderer, r, if (soon) kColorDisabledBg else kColorRandoBg, selected);
-        drawTextCentered(renderer, cx, r.y + 18, if (soon) kColorTextDim else kColorText, label, kScale);
-        const sub = if (soon) "COMING SOON" else "PLAY A SEED FROM ALTTPR.COM";
-        drawTextCentered(renderer, cx, r.y + 18 + kRowH + 8, if (soon) kColorWarn else kColorValue, sub, kScale);
+        drawButton(renderer, r, kColorRandoBg, selected);
+        drawTextCentered(renderer, cx, r.y + 18, kColorText, label, kScale);
+        const sub = if (i == kHubBuiltIn) "GENERATE AND PLAY A SEED" else "PLAY A SEED FROM ALTTPR.COM";
+        drawTextCentered(renderer, cx, r.y + 18 + kRowH + 8, kColorValue, sub, kScale);
     }
 }
 
@@ -3902,6 +3921,11 @@ fn drawFooter(renderer: *c.SDL_Renderer, v: View) void {
             drawText(renderer, 40, footer_y, kColorTextDim, retroHint("SELECT A/ENTER"));
             drawText(renderer, 40, footer_y + kRowH, kColorTextDim, retroHint("BACK B/ESC"));
         },
+        .rando => {
+            const h = menu_rando.retroHints();
+            drawText(renderer, 40, footer_y, kColorTextDim, retroHint(h[0]));
+            drawText(renderer, 40, footer_y + kRowH, kColorTextDim, retroHint(h[1]));
+        },
         .controls => if (g_ctl_capture != null) {
             drawText(renderer, 40, footer_y, kColorTextDim, "PRESS ANY KEY OR PAD BUTTON");
             drawText(renderer, 40, footer_y + kRowH, kColorTextDim, "ESC OR WAIT TO CANCEL");
@@ -4331,7 +4355,7 @@ var g_seed_size: usize = 0;
 var g_seed_has_save = false;
 var g_spoilers = false;
 var g_details_top: usize = 0;
-var g_hub_cursor: usize = kHubAlttpr;
+var g_hub_cursor: usize = kHubBuiltIn;
 
 fn fileExists(path: []const u8) bool {
     var z: [4200:0]u8 = undefined;
@@ -4492,6 +4516,11 @@ pub fn run(alloc: std.mem.Allocator, seed: ?[]const u8) !Outcome {
     }
     var running = true;
     var event: c.SDL_Event = undefined;
+    // Whether the Built-in Randomizer screen has SDL's text input on.
+    var rando_text_on = false;
+    defer if (rando_text_on) {
+        _ = c.SDL_StopTextInput(window);
+    };
     if (updatesOnIn(&ini)) updater.check(updateChannelIn(&ini));
 
     // Save Settings on the front page is confirmed after this frame's save
@@ -4594,6 +4623,30 @@ pub fn run(alloc: std.mem.Allocator, seed: ?[]const u8) !Outcome {
                 },
                 else => {},
             };
+            // Typing a seed takes the keyboard too: digits, Backspace, a
+            // paste, Enter to keep it and Esc to cancel.
+            if (modal == .none and screen == .rando and menu_rando.typing()) switch (event.type) {
+                c.SDL_EVENT_TEXT_INPUT => {
+                    menu_rando.typeText(std.mem.span(event.text.text));
+                    continue;
+                },
+                c.SDL_EVENT_KEY_DOWN => {
+                    switch (event.key.key) {
+                        c.SDLK_BACKSPACE => menu_rando.backspace(),
+                        c.SDLK_RETURN, c.SDLK_KP_ENTER => confirm = true,
+                        c.SDLK_ESCAPE => back = true,
+                        c.SDLK_V => if (event.key.mod & (c.SDL_KMOD_CTRL | c.SDL_KMOD_GUI) != 0) {
+                            if (c.SDL_GetClipboardText()) |clip| {
+                                defer c.SDL_free(clip);
+                                menu_rando.typeText(std.mem.span(clip));
+                            }
+                        },
+                        else => {},
+                    }
+                    continue;
+                },
+                else => {},
+            };
             switch (event.type) {
                 // With a job running in the tools, they ask first.
                 c.SDL_EVENT_QUIT => if (!(screen == .tools and tools_gui.embedQuit())) {
@@ -4619,7 +4672,7 @@ pub fn run(alloc: std.mem.Allocator, seed: ?[]const u8) !Outcome {
                     }
                     if (event.drop.data) |path| {
                         const span = std.mem.span(path);
-                        const rando_page = screen == .hub or screen == .alttpr or screen == .details;
+                        const rando_page = screen == .hub or screen == .alttpr or screen == .details or screen == .rando;
                         if (rando_page) {
                             // Seeds go here, and only seeds.
                             handled = true;
@@ -5405,6 +5458,35 @@ pub fn run(alloc: std.mem.Allocator, seed: ?[]const u8) !Outcome {
                     } else modal = .rom;
                 },
             }
+        } else if (screen == .rando) {
+            if (move != 0 or adjust != 0) status = "";
+            const act = menu_rando.input(.{ .move = move, .adjust = adjust, .confirm = confirm, .back = back, .start = start, .clicked = clicked, .hovered = hovered, .x = hover_x, .y = hover_y, .wheel = wheel, .modern = g_modern });
+            switch (act) {
+                .none => {},
+                .leave => {
+                    screen = .hub;
+                    status = "";
+                },
+                .status => |said| status = said,
+                // As Play on the front page, with the seed left waiting for
+                // the next new file, as --rando does.
+                .play => |pick| if (!assets.playable()) {
+                    modal = .rom;
+                    status = "";
+                } else {
+                    if (dirty) ini.save("zelda3.ini") catch {};
+                    dirty = false;
+                    rando_save.setPending(pick.seed, pick.settings);
+                    std.debug.print("Randomizer seed {d}: the next new file is randomized with it\n", .{pick.seed});
+                    launch = true;
+                    running = false;
+                },
+            }
+            // SDL's text input is on while a seed's being typed, and only then.
+            if (menu_rando.typing() != rando_text_on) {
+                rando_text_on = menu_rando.typing();
+                _ = if (rando_text_on) c.SDL_StartTextInput(window) else c.SDL_StopTextInput(window);
+            }
         } else if (screen == .hub) {
             if (back) {
                 screen = .main;
@@ -5426,7 +5508,9 @@ pub fn run(alloc: std.mem.Allocator, seed: ?[]const u8) !Outcome {
             }
             if (confirm) {
                 if (g_hub_cursor == kHubBuiltIn) {
-                    status = "COMING SOON";
+                    menu_rando.open();
+                    screen = .rando;
+                    status = "";
                 } else {
                     screen = .alttpr;
                     status = "";

@@ -75,8 +75,12 @@ pub var new_file = false;
 
 /// Whether the game's booting for a picture.
 pub fn active() bool {
-    return entrance != null or outside != null or bird != null or spot != null or new_file;
+    // Still so once the bird or spot's been used up by the overworld load.
+    if (entrance != null or outside != null or bird != null or spot != null or new_file) g_booted = true;
+    return g_booted;
 }
+
+var g_booted = false;
 
 /// What NameFile_DoTheNaming (select_file.zig) puts in a new file: the
 /// Kakariko bomb hut and brewery walls open, the death counter, three

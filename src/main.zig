@@ -27,6 +27,7 @@ const lighting = @import("lighting.zig");
 const light_gpu = @import("light_gpu.zig");
 const rando = @import("rando.zig");
 const tracker = @import("tracker.zig");
+const tracker_native = @import("tracker_native.zig");
 const frame_capture = @import("frame_capture.zig");
 const rtl = @import("zelda_rtl_types.zig");
 const vars = @import("variables.zig");
@@ -274,13 +275,13 @@ pub export fn ChangeWindowScale(scale_step: c_int) callconv(.c) void {
             bt = 31;
         }
         // Allow a scale level slightly above the max that fits on screen
-        const mw = @divTrunc(bounds.w - bl - br + @divTrunc(g_snes_width, 4), g_snes_width);
+        const mw = @divTrunc(bounds.w - bl - br + @divTrunc(pictureWidth(), 4), pictureWidth());
         const mh = @divTrunc(bounds.h - bt - bb + @divTrunc(g_snes_height, 4), g_snes_height);
         max_scale = intMin(mw, mh);
     }
     const new_scale = intMax(intMin(@as(c_int, g_current_window_scale) + scale_step, max_scale), 1);
     g_current_window_scale = @intCast(new_scale);
-    const w = new_scale * g_snes_width;
+    const w = new_scale * pictureWidth();
     const h = new_scale * g_snes_height;
 
     _ = c.SDL_SetWindowSize(g_window, w, h);
@@ -575,6 +576,22 @@ fn renderToFile(ref_arg: [*:0]const u8, script: [*:0]const u8, out: [*:0]const u
         }
     }
     if (renderOpt("RECEIVE", &opt_buf)) |r| render_receive.parse(r);
+    // TRACKER=panel|overlay|window|off draws the built-in randomizer's
+    // tracker with a RANDO=n picture, at twice the size, the way
+    // --emu-render does a seed's; TRACKER_OPTS="Size=compact;Maps=current"
+    // sets its options.
+    var tracker_buf: [32]u8 = undefined;
+    const tracker_mode: ?tracker.Mode = if (renderOpt("TRACKER", &tracker_buf)) |t| tracker.Mode.fromName(t) orelse .panel else null;
+    if (tracker_mode) |m| config.g_tracker = @tagName(m);
+    if (renderOpt("TRACKER_OPTS", &opt_buf)) |t| {
+        var kvs = std.mem.tokenizeScalar(u8, t, ';');
+        while (kvs.next()) |kv| {
+            const eq = std.mem.indexOfScalar(u8, kv, '=') orelse continue;
+            var key: [64]u8 = undefined;
+            const k = std.fmt.bufPrint(&key, "Tracker{s}", .{kv[0..eq]}) catch continue;
+            if (!config.g_tracker_opts.set(k, kv[eq + 1 ..])) std.debug.print("TRACKER_OPTS: {s}?\n", .{kv});
+        }
+    }
 
     // Every frame's drawn, as in the window, though only the last is kept:
     // the lighting and particles carry things over from one drawn frame to
@@ -592,6 +609,7 @@ fn renderToFile(ref_arg: [*:0]const u8, script: [*:0]const u8, out: [*:0]const u
             render_receive.tick();
             _ = ZeldaRunFrame(step.buttons);
             rumble.reset();
+            tracker_native.afterFrame();
             ZeldaDrawPpuFrame(@ptrCast(scratch.ptr), scratch_w * 4, g_ppu_render_flags & ~kPpuRenderFlags_4x4Mode7);
         }
     }
@@ -613,9 +631,19 @@ fn renderToFile(ref_arg: [*:0]const u8, script: [*:0]const u8, out: [*:0]const u
     lighting.g_gpu = crt_name != null;
     ZeldaDrawPpuFrame(@ptrCast(pixels.ptr), width * 4, g_ppu_render_flags & ~kPpuRenderFlags_4x4Mode7);
     title_dx.drawOver(@ptrCast(pixels.ptr), width * 4, width, height, 1);
+    @import("select_file.zig").drawOver(@ptrCast(pixels.ptr), width * 4, width, height, 1);
     settings_menu.drawOver(@ptrCast(pixels.ptr), width * 4, width, height, 1);
     lighting.g_gpu = false;
     const light = lighting.takeGpuFrame(@ptrCast(pixels.ptr), width * 4);
+    if (tracker_mode != null and crt_name == null and tracker_native.shown()) {
+        const shot = tracker_native.compose(std.heap.c_allocator, pixels, width, height) catch return 1;
+        defer std.heap.c_allocator.free(shot.px);
+        frame_capture.writeBmp(out, shot.px, shot.w, shot.h) catch |err| {
+            std.debug.print("--render: could not write {s}: {s}\n", .{ out, @errorName(err) });
+            return 1;
+        };
+        return 0;
+    }
     if (crt_name) |name| return crtShot(pixels, width, height, name, out, light);
     frame_capture.writeBmp(out, pixels, width, height) catch |err| {
         std.debug.print("--render: could not write {s}: {s}\n", .{ out, @errorName(err) });
@@ -764,7 +792,54 @@ fn pictureHeight() c_int {
     var h: c_int = 0;
     if (g_renderer == null or !c.SDL_GetRenderOutputSize(g_renderer, &w, &h)) return g_snes_height;
     if (config.g_config.ignore_aspect_ratio) return h;
-    return @min(h, @divTrunc(w * g_snes_height, @max(g_snes_width, 1)));
+    return @min(h, @divTrunc(w * g_snes_height, @max(pictureWidth(), 1)));
+}
+
+/// The picture's width in SNES pixels: the game's, and the built-in
+/// randomizer's tracker panel beside it when that's showing. (A seed in
+/// the emulator counts its panel in g_snes_width.)
+fn pictureWidth() c_int {
+    return g_snes_width + g_native_panel_w;
+}
+
+/// The tracker panel's width the window was last laid out for.
+var g_native_panel_w: c_int = 0;
+
+/// Once a frame of the port's own: the built-in randomizer's tracker
+/// catches up with the file being played, and the window changes shape
+/// when its panel comes or goes, as it does for a seed (RandoLayoutChanged).
+fn nativeTrackerFrame() void {
+    tracker_native.afterFrame();
+    const pw = tracker_native.panelWidth();
+    if (pw == g_native_panel_w) return;
+    g_native_panel_w = pw;
+    if (g_renderer) |r| {
+        if (!config.g_config.ignore_aspect_ratio)
+            _ = c.SDL_SetRenderLogicalPresentation(r, pictureWidth(), g_snes_height, c.SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    }
+    ChangeWindowScale(0);
+}
+
+/// The renderer's units to a SNES pixel across and down: 1 with the
+/// picture letterboxed to its shape, or the window's own pixels when it's
+/// stretched to fill it.
+fn renderUnits() [2]f32 {
+    var lw: c_int = 0;
+    var lh: c_int = 0;
+    var mode: c.SDL_RendererLogicalPresentation = c.SDL_LOGICAL_PRESENTATION_DISABLED;
+    _ = c.SDL_GetRenderLogicalPresentation(g_renderer, &lw, &lh, &mode);
+    if (mode != c.SDL_LOGICAL_PRESENTATION_DISABLED) return .{ 1, 1 };
+    _ = c.SDL_GetCurrentRenderOutputSize(g_renderer, &lw, &lh);
+    return .{ @as(f32, @floatFromInt(lw)) / @as(f32, @floatFromInt(@max(pictureWidth(), 1))), @as(f32, @floatFromInt(lh)) / @as(f32, @floatFromInt(@max(g_snes_height, 1))) };
+}
+
+/// Where the port's frame goes in the renderer's coordinates when the
+/// tracker panel is beside it, or null for the whole picture.
+fn nativeGameRect() ?c.SDL_FRect {
+    if (g_native_panel_w == 0) return null;
+    const g = tracker_native.layout(g_snes_width, g_snes_height).game;
+    const k = renderUnits();
+    return .{ .x = g.x * k[0], .y = g.y * k[1], .w = g.w * k[0], .h = g.h * k[1] };
 }
 
 fn DrawPpuFrameWithPerf() void {
@@ -800,9 +875,11 @@ fn drawFrame(pixel_buffer: [*c]u8, pitch: c_int, render_scale: c_int) void {
     }
     lighting.g_gpu = false;
     title_dx.drawOver(pixel_buffer, @intCast(pitch), @intCast(g_snes_width), @intCast(g_snes_height), @intCast(render_scale));
+    @import("select_file.zig").drawOver(pixel_buffer, @intCast(pitch), @intCast(g_snes_width), @intCast(g_snes_height), @intCast(render_scale));
     settings_menu.drawOver(pixel_buffer, @intCast(pitch), @intCast(g_snes_width), @intCast(g_snes_height), @intCast(render_scale));
     achievements.hidden = settings_menu.isOpen();
     achievements.drawOver(pixel_buffer, @intCast(pitch), @intCast(g_snes_width), @intCast(g_snes_height), @intCast(render_scale));
+    tracker_native.drawToast(pixel_buffer, @intCast(pitch), @intCast(g_snes_width), @intCast(g_snes_height), @intCast(render_scale));
     if (g_display_perf)
         RenderNumber(pixel_buffer + @as(usize, @intCast(pitch * render_scale)), @intCast(pitch), g_curr_fps, render_scale == 4);
     g_light_frame = lighting.takeGpuFrame(pixel_buffer, @intCast(pitch));
@@ -913,7 +990,7 @@ fn SdlRenderer_Init(window: ?*c.SDL_Window) callconv(.c) bool {
     crt_gpu.report(renderer.?);
     light_gpu.init(renderer.?);
     if (!config.g_config.ignore_aspect_ratio)
-        _ = c.SDL_SetRenderLogicalPresentation(renderer, g_snes_width, g_snes_height, c.SDL_LOGICAL_PRESENTATION_LETTERBOX);
+        _ = c.SDL_SetRenderLogicalPresentation(renderer, pictureWidth(), g_snes_height, c.SDL_LOGICAL_PRESENTATION_LETTERBOX);
 
     const tex_mult: c_int = if (g_ppu_render_flags & kPpuRenderFlags_4x4Mode7 != 0) 4 else 1;
     // A randomizer seed draws at double size, with room for the tracker.
@@ -996,8 +1073,12 @@ fn SdlRenderer_EndDraw() callconv(.c) void {
     _ = c.SDL_RenderClear(g_renderer);
     if (!((g_port_frame or g_rando_frame) and crtWanted() and presentCrt(shown, src))) {
         _ = c.SDL_SetTextureScaleMode(shown, textureScaleMode());
-        _ = c.SDL_RenderTexture(g_renderer, shown, &src, null);
+        const game_rect = if (g_port_frame) nativeGameRect() else null;
+        _ = c.SDL_RenderTexture(g_renderer, shown, &src, if (game_rect) |*g| g else null);
     }
+    // The built-in randomizer's tracker, beside the game or over it.
+    if (g_port_frame and tracker_native.shown())
+        tracker_native.present(g_renderer.?, g_snes_width, g_snes_height, renderUnits());
     _ = c.SDL_RenderPresent(g_renderer); // vsyncs to 60 FPS?
 }
 
@@ -1033,6 +1114,8 @@ fn presentCrt(frame: *c.SDL_Texture, src: c.SDL_FRect) bool {
         snes_w = @intCast(l.game.w / rando.kScale);
         snes_h = @intCast(l.game.h / rando.kScale);
         area = .{ .x = game_src.x / k, .y = 0, .w = game_src.w / k, .h = game_src.h / k };
+    } else if (g_port_frame) {
+        if (nativeGameRect()) |g| area = g;
     }
     const f = crt_gpu.draw(r, frame, game_src, snes_w, snes_h, crtPreset(), crtTuning(), frameScale(), config.g_config.crt_bezel, config.g_config.pixel_scaling == 3, crt_gpu.hdrOf(r)) orelse return false;
     const game_px = c.SDL_FRect{ .x = pixels.x + area.x * to_px, .y = pixels.y + area.y * to_px, .w = area.w * to_px, .h = area.h * to_px };
@@ -1166,9 +1249,10 @@ fn zeldaMain(argc_in: c_int, argv_in: [*][*:0]u8) callconv(.c) c_int {
         return emuRenderToFile(argv[1], argv[2], argv[3]);
     }
 
-    // `--rando <seed|random>` plays the built-in randomizer, until the start
-    // menu has a screen for it: no start menu, and the next new file made at
-    // the file select is randomized with that seed. It can go before the
+    // `--rando <seed|random>` plays the built-in randomizer as the start
+    // menu's Randomizer screen does, without the menu: the next new file made
+    // at the file select is randomized with that seed, at the default
+    // settings. It can go before the
     // other options too, as in `--rando 7 --render - <script> <out.bmp>`.
     var built_in_rando = false;
     if (argc >= 2 and strcmp(argv[0], "--rando") == 0) {
@@ -1449,6 +1533,8 @@ fn zeldaMain(argc_in: c_int, argv_in: [*][*:0]u8) callconv(.c) c_int {
                 RandoLayoutChanged();
                 continue;
             }
+            // The built-in randomizer's too; the panel's picked up next frame.
+            if (tracker_native.handleEvent(&event)) continue;
             switch (event.type) {
                 c.SDL_EVENT_GAMEPAD_ADDED => OpenOneGamepad(event.gdevice.which),
                 c.SDL_EVENT_GAMEPAD_AXIS_MOTION => HandleGamepadAxisInput(event.gaxis.which, event.gaxis.axis, event.gaxis.value),
@@ -1538,7 +1624,11 @@ fn zeldaMain(argc_in: c_int, argv_in: [*][*:0]u8) callconv(.c) c_int {
         if (rando.g_active) {
             DrawRandoFrame();
             rando.presentWindow();
-        } else DrawPpuFrameWithPerf();
+        } else {
+            nativeTrackerFrame();
+            DrawPpuFrameWithPerf();
+            tracker_native.presentWindow();
+        }
 
         if (config.g_config.display_perf_title) {
             var title: [60]u8 = undefined;
@@ -1738,6 +1828,11 @@ fn RandoLayoutChanged() void {
 fn HandleCommand_Locked(j: u32, pressed: bool) void {
     if (!pressed)
         return;
+    // T moves the built-in randomizer's tracker along, as it does a seed's.
+    if (j == kKeys_ReplayTurbo and !rando.g_active and tracker_native.shown()) {
+        tracker_native.cycleMode();
+        return;
+    }
     if (rando.g_active) {
         // A seed is the real game: no snapshots and no cheats, and the keys
         // that only make sense for the port do randomizer things instead.

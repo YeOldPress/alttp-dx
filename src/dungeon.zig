@@ -22,6 +22,7 @@ const rando_game = @import("rando/game.zig");
 const rando_receipt = @import("rando/receipt.zig");
 const rando_prizes = @import("rando/prizes.zig");
 const rando_minigames = @import("rando/minigames.zig");
+const rando_chests = @import("rando/chests.zig");
 const Words = [*]align(1) u16;
 const Tiles = [*]align(1) const u16;
 const RoomBounds = v.RoomBounds;
@@ -660,6 +661,11 @@ pub export fn GetDefaultRoomLayout(i: c_int) [*]const u8 {
     return asset8(46) + asset16(47)[index(i)];
 }
 pub export fn GetDungeonRoomLayout(i: c_int) [*]const u8 {
+    // A randomized file has the fairies' rooms with the chests VT builds
+    // into them (rando/chests.zig).
+    if (rando_game.active()) {
+        if (rando_chests.roomLayout(@intCast(i))) |room| return room.ptr;
+    }
     return asset8(3) + asset16(4)[index(i)];
 }
 pub export fn GetDungPalInfo(i: c_int) *const DungPalInfo {
@@ -6590,7 +6596,7 @@ pub export fn OpenChestForItem(tile: u8, chest_position: *c_int) callconv(.c) u8
         } else {
             var chest_data: [*]const u8 = asset8(8);
             var i: c_int = 0;
-            while (i < @as(c_int, @intCast(main.g_asset_sizes[8]))) : ({
+            const in_table = while (i < @as(c_int, @intCast(main.g_asset_sizes[8]))) : ({
                 i += 3;
                 chest_data += 3;
             }) {
@@ -6598,39 +6604,38 @@ pub export fn OpenChestForItem(tile: u8, chest_position: *c_int) callconv(.c) u8
                 if ((chest_room & 0x7fff) == v.dungeon_room_index.* and blk: {
                     chest_idx -= 1;
                     break :blk chest_idx < 0;
-                }) {
-                    data = chest_data[2];
-                    // The walk above stops at the room's chest_idx_org'th
-                    // table entry, the same count rando/chests.zig numbers
-                    // a room's chests by.
-                    if (rando_game.active()) {
-                        if (rando_game.chestItem(v.dungeon_room_index.*, @intCast(chest_idx_org))) |it|
-                            data = rando_receipt.byteFor(it);
-                    }
-                    if ((chest_room & 0x8000) != 0) {
-                        if (!((v.link_bigkey.* & rtl.kUpperBitmasks[index(v.cur_palace_index_x2.* >> 1)]) != 0)) {
-                            v.dialogue_message_index.* = 0x7a;
-                            c.Main_ShowTextMessage();
-                            return 0xff;
-                        }
-                        v.dung_savegame_state_bits.* |= kChestOpenMasks[index(chest_idx_org)];
-                        OpenBigChest(loc, chest_position);
-                        return data;
-                    } else {
-                        v.dung_savegame_state_bits.* |= kChestOpenMasks[index(chest_idx_org)];
-                        ptr = SrcPtr(0x14A4);
-                        pos = loc >> 1;
+                }) break true;
+            } else false;
+            // The walk above stops at the room's chest_idx_org'th table
+            // entry, the same count rando/chests.zig numbers a room's chests
+            // by. A randomized file's fairy chests aren't in the table at all
+            // (rando/chests.zig says why): they're small chests it fills.
+            const rando_item = if (rando_game.active()) rando_game.chestItem(v.dungeon_room_index.*, @intCast(chest_idx_org)) else null;
+            if (in_table) {
+                data = chest_data[2];
+            } else if (rando_item != null) {
+                chest_room = v.dungeon_room_index.*;
+            } else return 0xff;
+            if (rando_item) |it| data = rando_receipt.byteFor(it);
 
-                        v.overworld_tileattr[index(pos) + 0] = ptr[0];
-                        v.overworld_tileattr[index(pos) + 64] = ptr[1];
-                        v.overworld_tileattr[index(pos) + 1] = ptr[2];
-                        v.overworld_tileattr[index(pos) + 65] = ptr[3];
-
-                        break :afterStoreCrap;
-                    }
+            if ((chest_room & 0x8000) != 0) {
+                if (!((v.link_bigkey.* & rtl.kUpperBitmasks[index(v.cur_palace_index_x2.* >> 1)]) != 0)) {
+                    v.dialogue_message_index.* = 0x7a;
+                    c.Main_ShowTextMessage();
+                    return 0xff;
                 }
+                v.dung_savegame_state_bits.* |= kChestOpenMasks[index(chest_idx_org)];
+                OpenBigChest(loc, chest_position);
+                return data;
             }
-            return 0xff;
+            v.dung_savegame_state_bits.* |= kChestOpenMasks[index(chest_idx_org)];
+            ptr = SrcPtr(0x14A4);
+            pos = loc >> 1;
+
+            v.overworld_tileattr[index(pos) + 0] = ptr[0];
+            v.overworld_tileattr[index(pos) + 64] = ptr[1];
+            v.overworld_tileattr[index(pos) + 1] = ptr[2];
+            v.overworld_tileattr[index(pos) + 65] = ptr[3];
         }
     }
     // afterStoreCrap:

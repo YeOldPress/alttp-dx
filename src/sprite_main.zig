@@ -10708,7 +10708,12 @@ pub export fn Sprite_E9_PotionShop(k: c_int) callconv(.c) void {
 
 pub export fn Sprite_BagOfPowder(k: c_int) callconv(.c) void {
     const i = ix(k);
-    MagicPowderItem_Draw(k);
+    // Randomized, the Potion Shop's placed item stands on the counter in
+    // the bag's place, drawn as itself.
+    if (rando_game.giveAt(.potion_shop)) |j| {
+        a.Oam_AllocateDeferToPlayer(k);
+        StandingItem_Draw(k, j);
+    } else MagicPowderItem_Draw(k);
     if (a.Sprite_ReturnIfInactive(k))
         return;
     a.Sprite_BehaveAsBarrier(k);
@@ -10980,7 +10985,8 @@ pub export fn Sprite_HeartPiece(k: c_int) callconv(.c) void {
 // ---------------------------------------------------------------------------
 // The randomizer's standing items (rando/standing.zig): a heart piece, the
 // Lost Woods mushroom, the catfish's gift or the key caged in the Tower of
-// Hera's basement shows the item placed there in place of its own graphic.
+// Hera's basement (and King Zora's thrown item, and the Potion Shop's bag
+// of powder) shows the item placed there in place of its own graphic.
 // It's drawn from the animated sprite tile (chars 0x24, 0x25, 0x34 and 0x35)
 // that the item receipt rising over Link uses (misc.zig's
 // AncillaAdd_ItemReceipt), as the item receipt would show it.
@@ -11045,7 +11051,9 @@ fn StandingItem_Draw(k: c_int, item: u8) void {
     const n = t.kWishPond2_OamFlags.len;
     var pal = if (item < n) t.kWishPond2_OamFlags[item] else misc.kReceiveItemOamFlagsExtra[item - n];
     if (pal == 0xff) pal = 5;
-    v.sprite_oam_flags[i] = (v.sprite_oam_flags[i] & 0xf1) | ((pal & 7) << 1);
+    // The animated tile is in the first page of sprite tiles, so the page
+    // bit (0x01, set for the Potion Shop's bag) goes along with the palette.
+    v.sprite_oam_flags[i] = (v.sprite_oam_flags[i] & 0xf0) | ((pal & 7) << 1);
     if (narrow)
         a.Sprite_DrawMultiple(k, &kStandingItem_NarrowDmd, 2, &info)
     else
@@ -14012,7 +14020,13 @@ pub export fn SpritePrep_OldMan_bounce(k: c_int) callconv(.c) void {
         v.sprite_subtype2[i] = 2;
         return;
     }
-    if (v.follower_indicator.* == 0) {
+    // Randomized, only the old man himself in tow means he's already found:
+    // with another follower (the purple chest, say) he still waits here
+    // rather than vanishing, and that follower's let go as he loads, as
+    // z3randomizer's "Fix old man purple chest issues" (its hooks.asm) has
+    // it. The purple chest goes back to its own spot.
+    const old_man_in_tow = if (rando_game.active()) v.follower_indicator.* == 4 else v.follower_indicator.* != 0;
+    if (!old_man_in_tow) {
         // Randomized, the lost old man's gone once he's given his item, not
         // once Link has the mirror (rando/npcs.zig).
         if (if (rando_game.active()) rando_npcs.given(.old_man) else v.link_item_mirror.* == 2)
@@ -14206,8 +14220,15 @@ pub export fn Sprite_3A_MagicBat(k: c_int) callconv(.c) void {
             if (v.sprite_delay_aux1[i] == 0) {
                 // Randomized: his placed item, with its own text, instead of
                 // halving Link's magic (z3randomizer's GetMagicBatItem).
+                // His line first, as z3randomizer has it, where it can be
+                // written about that item (rando/texts.zig, the US text);
+                // the game's own, about halving it, otherwise goes unsaid.
                 const placed = rando_npcs.take(.magic_bat);
-                if (placed == null) a.Sprite_ShowMessageUnconditional(0x111);
+                const rando_texts = @import("rando/texts.zig");
+                if (placed) |r| rando_texts.note(0x111, r);
+                const says = placed == null or
+                    (@import("messaging.zig").textIsUs() and rando_texts.rewrites(0x111));
+                if (says) a.Sprite_ShowMessageUnconditional(0x111);
                 a.Palette_Restore_BG_And_HUD();
                 v.flag_update_cgram_in_nmi.* +%= 1;
                 v.sprite_ai_state[i] +%= 1;
@@ -21793,7 +21814,11 @@ pub export fn Sprite_AD_OldMan(k: c_int) callconv(.c) void {
                 0 => { // grant mirror (randomized: the placed item)
                     v.sprite_ai_state[i] +%= 1;
                     v.item_receipt_method.* = 0;
-                    a.Link_ReceiveItem(rando_npcs.take(.old_man) orelse 0x1a, 0);
+                    const placed = rando_npcs.take(.old_man);
+                    // He's handed it over in the frame his line (0x9d,
+                    // rando/texts.zig) is opened, so the line's told which.
+                    if (placed) |r| @import("rando/texts.zig").note(0x9d, r);
+                    a.Link_ReceiveItem(placed orelse 0x1a, 0);
                     v.which_starting_point.* = 1;
                     a.OldMan_EnableCutscene();
                     v.sprite_delay_main[i] = 48;

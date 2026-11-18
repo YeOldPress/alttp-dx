@@ -331,6 +331,22 @@ pub export fn Intro_ValidateSram() callconv(.c) void { // 828054
     @memset(g_ram[0xd00..][0 .. 256 * 3], 0);
 }
 
+/// While a built-in randomizer seed waits for the next new file (the start
+/// menu's Play, or --rando), a line under the file list says which, drawn
+/// over the finished frame as the title's DX is.
+pub fn drawOver(pixels: [*]u8, pitch: usize, width: usize, height: usize, scale: usize) void {
+    const seed = rando_save.pending_seed orelse return;
+    if (vars.main_module_index.* != 1 or submodule_index.* != 5) return;
+    const gfx = @import("game_gfx.zig");
+    const cv = gfx.Canvas{ .pixels = pixels, .pitch = pitch, .width = width, .height = height, .scale = scale };
+    var buf: [48]u8 = undefined;
+    const line = std.fmt.bufPrint(&buf, "A new file plays seed {d}", .{seed}) catch return;
+    const w = gfx.textWidth(line);
+    // On a dark strip of its own, under the list's frame.
+    cv.fill(128 - @divTrunc(w, 2) - 6, 210, w + 12, 14, 0x000000);
+    _ = cv.text(128 - @divTrunc(w, 2), 208, line, .{ 0x000000, 0xf8d830, 0x000000 });
+}
+
 pub export fn Module01_FileSelect() callconv(.c) void { // 8ccd7d
     BG3HOFS_copy2.* = 0;
     BG3VOFS_copy2.* = 0;

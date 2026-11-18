@@ -1,7 +1,8 @@
 //! The item tracker for randomizer runs. Everything it shows is read from the
 //! game's own save data in work ram every frame, so there's nothing to click
-//! and nothing to get wrong; everything it draws comes out of the seed ROM,
-//! so it looks like the game and ships no art.
+//! and nothing to get wrong; everything it draws comes out of the seed ROM
+//! (or, for the built-in randomizer, the asset file: tracker_native.zig), so
+//! it looks like the game and ships no art.
 //!
 //! Two layouts, drawn at any scale. Large puts the items and a table of the
 //! dungeons on the left and both world maps stacked on the right; compact is
@@ -162,6 +163,26 @@ fn decomp(out: []u8, rom: []const u8, ea_in: u32) ?usize {
     return null;
 }
 
+/// What the tracker draws with, wherever it comes from: the seed ROM for an
+/// alttpr.com seed, or the asset file for the built-in randomizer.
+pub const Parts = struct {
+    /// The inventory's 2bpp tiles: 384 of them, 16 bytes each, in the order
+    /// the game loads them to vram. Null draws plain boxes instead.
+    hud_chr: ?*const [384 * 16]u8,
+    /// The HUD's first 32 colors (eight four-color palettes), as the SNES
+    /// has them.
+    hud_pal: [32]u16,
+    /// The world map: its 256 mode 7 tiles of 64 bytes, the light world's
+    /// 64x64 tilemap in four 32x32 quarters, the dark world's 32x32 middle,
+    /// and 128 colors for each world. Null draws plain squares instead.
+    map: ?struct {
+        chr: *const [256 * 64]u8,
+        light: *const [4 * 1024]u8,
+        dark: *const [1024]u8,
+        pal: [2][128]u16,
+    },
+};
+
 /// Decodes the icons and maps out of a Japanese-based ROM (every
 /// randomizer seed is). Anything that doesn't decode is left out and drawn
 /// plainly instead, rather than failing the run.
@@ -173,30 +194,21 @@ pub fn loadGfx(gfx: *Gfx, rom: []const u8) void {
     // game's own pointer table (bank, high and low bytes in three arrays),
     // which the randomizer repoints to its redrawn HUD.
     const kSheetTable = 0x5033;
-    icons: {
+    var chr: [384 * 16]u8 = undefined;
+    const have_chr = icons: {
         for ([3]usize{ 106, 107, 105 }, 0..) |sheet, slot| {
             const ea = @as(u32, rom[kSheetTable + sheet]) << 16 |
                 @as(u32, rom[kSheetTable + 0xdf + sheet]) << 8 |
                 rom[kSheetTable + 0x1be + sheet];
             var buf: [0x800]u8 = undefined;
-            const n = decomp(&buf, rom, ea) orelse break :icons;
-            if (n != 0x800) break :icons;
-            for (0..128) |t| {
-                for (0..8) |y| {
-                    const d0 = buf[t * 16 + y * 2];
-                    const d1 = buf[t * 16 + y * 2 + 1];
-                    for (0..8) |x| {
-                        const sh: u3 = @intCast(7 - x);
-                        gfx.tiles[(slot * 128 + t) * 64 + y * 8 + x] = ((d0 >> sh) & 1) | ((d1 >> sh) & 1) << 1;
-                    }
-                }
-            }
+            const n = decomp(&buf, rom, ea) orelse break :icons false;
+            if (n != 0x800) break :icons false;
+            @memcpy(chr[slot * 0x800 ..][0..0x800], &buf);
         }
-        for (0..8) |p| {
-            for (1..4) |j| gfx.hud[p][j] = snesColor(std.mem.readInt(u16, &.{ romByte(rom, 0x9BD660 + @as(u32, @intCast(p * 4 + j)) * 2), romByte(rom, 0x9BD661 + @as(u32, @intCast(p * 4 + j)) * 2) }, .little));
-        }
-        gfx.have_icons = true;
-    }
+        break :icons true;
+    };
+    var parts = Parts{ .hud_chr = if (have_chr) &chr else null, .hud_pal = undefined, .map = null };
+    for (&parts.hud_pal, 0..) |*p, i| p.* = @as(u16, romByte(rom, 0x9BD660 + @as(u32, @intCast(i)) * 2)) | @as(u16, romByte(rom, 0x9BD661 + @as(u32, @intCast(i)) * 2)) << 8;
 
     // The world maps: 8bpp mode 7 tiles, the light world's 64x64 tilemap in
     // four quarters, and the dark world's 32x32 middle laid over it with the
@@ -205,30 +217,64 @@ pub fn loadGfx(gfx: *Gfx, rom: []const u8) void {
     const kLightMap = 0x0ac739;
     const kDarkMap = 0x0ad739;
     const kMapPalette = 0x0adb39;
+    var map_chr: [256 * 64]u8 = undefined;
+    var light: [4 * 1024]u8 = undefined;
+    var dark: [1024]u8 = undefined;
+    for (&map_chr, 0..) |*b, i| b.* = romByte(rom, kMapTiles + @as(u32, @intCast(i)));
+    for (&light, 0..) |*b, i| b.* = romByte(rom, kLightMap + @as(u32, @intCast(i)));
+    for (&dark, 0..) |*b, i| b.* = romByte(rom, kDarkMap + @as(u32, @intCast(i)));
+    parts.map = .{ .chr = &map_chr, .light = &light, .dark = &dark, .pal = undefined };
+    for (0..2) |w| {
+        for (&parts.map.?.pal[w], 0..) |*p, i| {
+            const a = kMapPalette + @as(u32, @intCast((w * 128 + i) * 2));
+            p.* = @as(u16, romByte(rom, a)) | @as(u16, romByte(rom, a + 1)) << 8;
+        }
+    }
+    loadGfxFrom(gfx, parts);
+}
+
+/// Decodes the icons and maps from `parts`.
+pub fn loadGfxFrom(gfx: *Gfx, parts: Parts) void {
+    gfx.* = .{};
+    if (parts.hud_chr) |chr| {
+        for (0..384) |t| {
+            for (0..8) |y| {
+                const d0 = chr[t * 16 + y * 2];
+                const d1 = chr[t * 16 + y * 2 + 1];
+                for (0..8) |x| {
+                    const sh: u3 = @intCast(7 - x);
+                    gfx.tiles[t * 64 + y * 8 + x] = ((d0 >> sh) & 1) | ((d1 >> sh) & 1) << 1;
+                }
+            }
+        }
+        for (0..8) |p| {
+            for (1..4) |j| gfx.hud[p][j] = snesColor(parts.hud_pal[p * 4 + j]);
+        }
+        gfx.have_icons = true;
+    }
+
+    const m = parts.map orelse return;
     var tilemap: [2][64 * 64]u8 = undefined;
     for (0..4) |q| {
         const x0 = (q & 1) * 32;
         const y0 = (q >> 1) * 32;
         for (0..32) |row| {
-            for (0..32) |col| tilemap[0][(y0 + row) * 64 + x0 + col] = romByte(rom, kLightMap + @as(u32, @intCast(q * 1024 + row * 32 + col)));
+            for (0..32) |col| tilemap[0][(y0 + row) * 64 + x0 + col] = m.light[q * 1024 + row * 32 + col];
         }
     }
     tilemap[1] = tilemap[0];
     for (0..32) |row| {
-        for (0..32) |col| tilemap[1][(16 + row) * 64 + 16 + col] = romByte(rom, kDarkMap + @as(u32, @intCast(row * 32 + col)));
+        for (0..32) |col| tilemap[1][(16 + row) * 64 + 16 + col] = m.dark[row * 32 + col];
     }
     for (0..2) |w| {
         var pal: [128]u32 = undefined;
-        for (&pal, 0..) |*p, i| {
-            const a = kMapPalette + @as(u32, @intCast((w * 128 + i) * 2));
-            p.* = snesColor(@as(u16, romByte(rom, a)) | @as(u16, romByte(rom, a + 1)) << 8);
-        }
+        for (&pal, 0..) |*p, i| p.* = snesColor(m.pal[w][i]);
         for (0..256) |yy| {
             for (0..256) |xx| {
                 const x = xx + 128;
                 const y = yy + 128;
-                const tile: u32 = tilemap[w][(y / 8) * 64 + x / 8];
-                const idx = romByte(rom, kMapTiles + tile * 64 + @as(u32, @intCast((y % 8) * 8 + x % 8)));
+                const tile: usize = tilemap[w][(y / 8) * 64 + x / 8];
+                const idx = m.chr[tile * 64 + (y % 8) * 8 + x % 8];
                 gfx.map[w][yy * 256 + xx] = pal[idx & 0x7f];
             }
         }
@@ -479,6 +525,12 @@ fn palette(b: Options.Background) Palette {
         .green => .{ .bg = 0x00ff00, .cell = 0x1c2230, .cell_on = 0x2c3850 },
         .magenta => .{ .bg = 0xff00ff, .cell = 0x1c2230, .cell_on = 0x2c3850 },
     };
+}
+
+/// The color behind everything, for filling the rest of a panel taller
+/// than the tracker.
+pub fn background(o: Options) u32 {
+    return palette(o.background).bg;
 }
 
 const kText: u32 = 0xf0f0f4;
