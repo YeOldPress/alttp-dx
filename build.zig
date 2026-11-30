@@ -243,7 +243,7 @@ pub fn build(b: *std.Build) void {
     menu_tests.root_module.addImport("tools_fonts", tools_fonts);
     menu_tests.root_module.addCSourceFile(.{ .file = b.path("src/tools_truetype.c"), .flags = &c_flags });
     // The tools convert MSU packs to FLAC, check the result decodes, and play
-    // packs' tracks with the randomizer's MSU-1, which reads Opuz too.
+    // packs' tracks with the MSU-1 player (msu1.zig), which reads Opuz too.
     menu_tests.root_module.addCSourceFiles(.{ .files = &c_sources, .flags = &c_flags });
     menu_tests.root_module.addOptions("build_info", build_info);
     menu_tests.root_module.addImport("sdl_c", sdl_c_mod);

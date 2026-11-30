@@ -33,7 +33,11 @@ comptime {
     _ = @import("src/pad_names.zig");
     _ = @import("src/menu_window.zig");
     _ = @import("src/menu_news.zig");
+    _ = @import("src/menu_rando.zig");
+    _ = @import("src/menu_rando_saves.zig");
+    _ = @import("src/spoiler_view.zig");
     _ = @import("src/setting_previews.zig");
+    _ = @import("src/rando/test_all.zig");
     _ = @import("src/zip.zig");
     _ = @import("src/updater.zig");
     _ = @import("src/title_dx.zig");
@@ -59,10 +63,10 @@ comptime {
 
     _ = @import("src/sprite_main.zig");
 
-    // Randomizer mode: the whole-ROM console, its tracker and MSU-1.
-    _ = @import("src/emu.zig");
-    _ = @import("src/rando.zig");
+    // The built-in randomizer's tracker, and MSU-1.
     _ = @import("src/tracker.zig");
+    _ = @import("src/menu_picture.zig");
+    _ = @import("src/tracker_native.zig");
     _ = @import("src/msu1.zig");
     _ = @import("src/seed_info.zig");
     _ = @import("src/pad_art.zig");

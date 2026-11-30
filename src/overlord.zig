@@ -423,8 +423,11 @@ pub export fn Overlord14_TileRoom(k: c_int) callconv(.c) void { // 89b9e8
         return;
     }
     overlord_gen1[i] +%= 1;
-    if (overlord_gen1[i] != 22)
-        overlord_gen2[i] = 0xE0
+    // Random enemies throw the tiles in one of Enemizer's patterns
+    // (rando/enemies.zig).
+    const enemies = @import("rando/enemies.zig");
+    if (overlord_gen1[i] != enemies.tileCount(22))
+        overlord_gen2[i] = enemies.tileSpeed(0xE0)
     else
         overlord_type[i] = 0;
 }
@@ -446,8 +449,9 @@ pub export fn TileRoom_SpawnTile(k: c_int) callconv(.c) c_int { // 89ba56
     const s: usize = @intCast(j);
     sprite_E[s] = 1;
     const t: usize = overlord_gen1[i];
-    sprite_x_lo[s] = kSpawnFlyingTile_X[t];
-    sprite_y_lo[s] = kSpawnFlyingTile_Y[t] -% 8;
+    const spot = @import("rando/enemies.zig").tileSpot(t, .{ kSpawnFlyingTile_X[t % 22], kSpawnFlyingTile_Y[t % 22] });
+    sprite_x_lo[s] = spot[0];
+    sprite_y_lo[s] = spot[1] -% 8;
     sprite_y_hi[s] = overlord_y_hi[i];
     sprite_x_hi[s] = overlord_x_hi[i];
     sprite_floor[s] = overlord_floor[i];

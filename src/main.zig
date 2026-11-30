@@ -9,6 +9,10 @@ const audio = @import("audio.zig");
 const rumble = @import("rumble.zig");
 const menu = @import("menu.zig");
 const preview_boot = @import("preview_boot.zig");
+const rando_game = @import("rando/game.zig");
+const rando_save = @import("rando/save.zig");
+const rando_items = @import("rando/items.zig");
+const rando_receipt = @import("rando/receipt.zig");
 const msu_import = @import("msu_import.zig");
 /// config.h's kMsuEnabled_MsuDeluxe.
 const kMsuEnabledDeluxe: u8 = 2;
@@ -21,8 +25,8 @@ const crt = @import("crt.zig");
 const crt_gpu = @import("crt_gpu.zig");
 const lighting = @import("lighting.zig");
 const light_gpu = @import("light_gpu.zig");
-const rando = @import("rando.zig");
 const tracker = @import("tracker.zig");
+const tracker_native = @import("tracker_native.zig");
 const frame_capture = @import("frame_capture.zig");
 const rtl = @import("zelda_rtl_types.zig");
 const vars = @import("variables.zig");
@@ -85,10 +89,15 @@ extern fn fclose(f: *anyopaque) c_int;
 /// Creates the save directory if it is not already there. The condition is
 /// comptime, so only the call that exists on this platform is analyzed.
 fn makeSaveDir() void {
-    if (builtin.os.tag == .windows) {
-        _ = _mkdir("saves");
-    } else {
-        _ = mkdir("saves", 0o755);
+    // A randomizer run keeps its saves in a folder of their own.
+    const rando_dir: ?[*:0]const u8 = if (rando_save.session()) rando_save.kDir else null;
+    for ([_]?[*:0]const u8{ "saves", rando_dir }) |dir| {
+        const d = dir orelse continue;
+        if (builtin.os.tag == .windows) {
+            _ = _mkdir(d);
+        } else {
+            _ = mkdir(d, 0o755);
+        }
     }
 }
 
@@ -370,53 +379,6 @@ fn verifyAgainstRom(rom: [*:0]const u8, script: [*:0]const u8) c_int {
     return 0;
 }
 
-/// The --emu-render path: power a ROM on in the emulator, play the script,
-/// and write the frame it ends on.
-fn emuRenderToFile(rom: [*:0]const u8, script: [*:0]const u8, out: [*:0]const u8) c_int {
-    const alloc = std.heap.c_allocator;
-    // TRACKER=off|panel|overlay picks what's drawn around the game, and
-    // WIDE=n adds n widescreen pixels a side.
-    const mode = if (std.c.getenv("TRACKER")) |t| tracker.Mode.fromName(std.mem.span(t)) orelse .panel else .panel;
-    if (std.c.getenv("WIDE")) |w| config.g_rando_margin = std.fmt.parseInt(u8, std.mem.span(w), 10) catch 0;
-    // TRACKER_OPTS="Size=compact;Maps=current" sets the tracker's options.
-    if (std.c.getenv("TRACKER_OPTS")) |t| {
-        var opts = std.mem.tokenizeScalar(u8, std.mem.span(t), ';');
-        while (opts.next()) |kv| {
-            const eq = std.mem.indexOfScalar(u8, kv, '=') orelse continue;
-            var key: [64]u8 = undefined;
-            const k = std.fmt.bufPrint(&key, "Tracker{s}", .{kv[0..eq]}) catch continue;
-            if (!config.g_tracker_opts.set(k, kv[eq + 1 ..])) std.debug.print("TRACKER_OPTS: {s}?\n", .{kv});
-        }
-    }
-    rando.start(alloc, std.mem.span(rom), mode) catch |err| {
-        std.debug.print("--emu-render: could not load {s}: {s}\n", .{ rom, @errorName(err) });
-        return 1;
-    };
-    defer rando.stop();
-    var sound: [800 * 2]i16 = undefined;
-    var it = std.mem.tokenizeScalar(u8, std.mem.span(script), ',');
-    while (it.next()) |text| {
-        const step = frame_capture.parseStep(text) catch |err| {
-            std.debug.print("--emu-render: bad step '{s}': {s}\n", .{ text, @errorName(err) });
-            return 1;
-        };
-        for (0..step.frames) |_| {
-            rando.runFrame(@intCast(step.buttons));
-            rando.audio(&sound, 800, 2);
-        }
-    }
-    const w: usize = @intCast(rando.canvasWidth());
-    const h: usize = @intCast(rando.canvasHeight());
-    const pixels = alloc.alloc(u32, w * h) catch return 1;
-    defer alloc.free(pixels);
-    rando.renderToMemory(pixels);
-    frame_capture.writeBmp(out, pixels, w, h) catch |err| {
-        std.debug.print("--emu-render: could not write {s}: {s}\n", .{ out, @errorName(err) });
-        return 1;
-    };
-    return 0;
-}
-
 /// `--preview <options> <script> <out.bmp>`: --render from power-on with its
 /// options as an argument rather than the environment, "ROOM=4|CRT=off|
 /// SCALE=2|SET=Graphics.Particles=0;Graphics.HdWater=1", which is how the
@@ -457,6 +419,96 @@ fn applyRenderSets() void {
     }
 }
 
+/// RECEIVE=item@frame for --render: hands Link item receipt `item` (0x.. for
+/// hex, or a randomizer item's name, progressive_sword, which is worked out
+/// from what Link has then) that many frames into the script, the way an NPC
+/// does, or with item@frame:chest as though from a chest just above him.
+/// Up to eight, separated by ';'. To see what a receipt shows and does.
+const render_receive = struct {
+    extern fn Link_ReceiveItem(item: u8, chest_position: c_int) void;
+    const Gift = struct { item: ?u8, rando: ?rando_items.Item, at: u32, chest: bool };
+    var gifts: [8]Gift = undefined;
+    var count: usize = 0;
+    var frame: u32 = 0;
+
+    fn parse(spec: []const u8) void {
+        var it = std.mem.tokenizeScalar(u8, spec, ';');
+        while (it.next()) |one| {
+            if (count == gifts.len) return;
+            const at_sign = std.mem.indexOfScalar(u8, one, '@') orelse one.len;
+            const rest = if (at_sign < one.len) one[at_sign + 1 ..] else "";
+            const colon = std.mem.indexOfScalar(u8, rest, ':') orelse rest.len;
+            const name = one[0..at_sign];
+            gifts[count] = .{
+                .item = std.fmt.parseInt(u8, name, 0) catch null,
+                .rando = std.meta.stringToEnum(rando_items.Item, name),
+                .at = std.fmt.parseInt(u32, rest[0..colon], 0) catch 0,
+                .chest = colon < rest.len,
+            };
+            count += 1;
+        }
+    }
+
+    fn tick() void {
+        defer frame += 1;
+        for (gifts[0..count]) |g| {
+            if (g.at != frame) continue;
+            const it = g.item orelse if (g.rando) |r| rando_receipt.byteFor(r) else continue;
+            if (!g.chest) {
+                vars.item_receipt_method.* = 0;
+                Link_ReceiveItem(it, 0);
+                continue;
+            }
+            // A chest's position is its tilemap word offset in the room.
+            const y = vars.link_y_coord.* -% (vars.dung_loade_bgoffs_v_copy.* & 0xff00) -% 16;
+            const x = vars.link_x_coord.* -% (vars.dung_loade_bgoffs_h_copy.* & 0xff00);
+            vars.item_receipt_method.* = 1;
+            Link_ReceiveItem(it, @as(c_int, (y << 4) & 0x1f80) | @as(c_int, (x >> 2) & 0x7e));
+        }
+    }
+};
+
+/// SAY=msg@frame for --render: opens message `msg` that many frames into
+/// the script, to see a line as the game lays it out.
+const render_say = struct {
+    extern fn Main_ShowTextMessage() void;
+    var msg: ?u16 = null;
+    var at: u32 = 0;
+    var frame: u32 = 0;
+    var pokes: [16]struct { at: u32, addr: u17, value: u8 } = undefined;
+    var poke_count: usize = 0;
+
+    fn parsePokes(spec: []const u8) void {
+        var it = std.mem.tokenizeScalar(u8, spec, ';');
+        while (it.next()) |one| {
+            if (poke_count == pokes.len) return;
+            var parts = std.mem.splitScalar(u8, one, ':');
+            const f = std.fmt.parseInt(u32, parts.next() orelse continue, 0) catch continue;
+            const addr = std.fmt.parseInt(u17, parts.next() orelse continue, 0) catch continue;
+            const value = std.fmt.parseInt(u8, parts.next() orelse continue, 0) catch continue;
+            pokes[poke_count] = .{ .at = f, .addr = addr, .value = value };
+            poke_count += 1;
+        }
+    }
+
+    fn parse(spec: []const u8) void {
+        const at_sign = std.mem.indexOfScalar(u8, spec, '@') orelse spec.len;
+        msg = std.fmt.parseInt(u16, spec[0..at_sign], 0) catch null;
+        at = if (at_sign < spec.len) std.fmt.parseInt(u32, spec[at_sign + 1 ..], 0) catch 0 else 0;
+    }
+
+    fn tick() void {
+        defer frame += 1;
+        for (pokes[0..poke_count]) |p| {
+            if (p.at == frame) vars.g_ram[p.addr] = p.value;
+        }
+        const m = msg orelse return;
+        if (frame != at) return;
+        vars.dialogue_message_index.* = m;
+        Main_ShowTextMessage();
+    }
+};
+
 /// The --render path: load a chapter snapshot, play the script, and write the
 /// frame it ends on. Runs before SDL is started, so no window ever opens.
 fn renderToFile(ref_arg: [*:0]const u8, script: [*:0]const u8, out: [*:0]const u8) c_int {
@@ -484,12 +536,56 @@ fn renderToFile(ref_arg: [*:0]const u8, script: [*:0]const u8, out: [*:0]const u
     // ROOMID=n puts it in room n of the entrance's dungeon instead.
     preview_boot.dark_world = renderOpt("DARK", &opt_buf) != null;
     if (renderOpt("ROOMID", &opt_buf)) |rid| preview_boot.room = std.fmt.parseInt(u16, rid, 0) catch null;
+    // BOSS=1 has ROOMID's boss beaten already, so its prize falls.
+    preview_boot.boss_beaten = renderOpt("BOSS", &opt_buf) != null;
+    // RANDO=n plays the built-in randomizer's seed n, made with RSET's
+    // settings ("mode:inverted,goal:pedestal", as rando/save.zig's
+    // parseSettings reads them) or alttpr.com's defaults.
+    if (renderOpt("RANDO", &opt_buf)) |s| {
+        const seed = std.fmt.parseInt(u64, s, 10) catch 0;
+        var set_buf: [256]u8 = undefined;
+        const cfg = if (renderOpt("RSET", &set_buf)) |t| @import("rando/save.zig").parseSettings(t) orelse blk: {
+            std.debug.print("--render: RSET has a setting it doesn't know: {s}\n", .{t});
+            break :blk @import("rando/world.zig").Config{};
+        } else @import("rando/world.zig").Config{};
+        if (!rando_game.start(seed, cfg)) std.debug.print("--render: seed {d} would not fill\n", .{seed});
+        // BOSSES=slot:boss,... (rando/world.zig's BossSlot and Boss names)
+        // puts those bosses in those arenas, to look at a swap.
+        if (renderOpt("BOSSES", &set_buf)) |t| {
+            var it = std.mem.tokenizeScalar(u8, t, ',');
+            while (it.next()) |pair| {
+                const colon = std.mem.indexOfScalar(u8, pair, ':') orelse continue;
+                const W = @import("rando/world.zig");
+                const slot = std.meta.stringToEnum(W.BossSlot, pair[0..colon]) orelse continue;
+                const boss = std.meta.stringToEnum(W.Boss, pair[colon + 1 ..]) orelse continue;
+                rando_game.setBossForTest(slot, boss);
+            }
+        }
+    }
     // OUTSIDE=n boots onto the overworld where room n's exit comes out.
     if (renderOpt("OUTSIDE", &opt_buf)) |o| preview_boot.outside = std.fmt.parseInt(u16, o, 0) catch null;
     // BIRD=k boots onto the overworld at the flute's spot k, 0 to 7, and
     // SPOT=lake at one of preview_boot's own.
     if (renderOpt("BIRD", &opt_buf)) |o| preview_boot.bird = std.fmt.parseInt(c_int, o, 0) catch null;
     if (renderOpt("SPOT", &opt_buf)) |o| preview_boot.spot = preview_boot.spotNamed(o);
+    // NEWFILE=1 starts a brand-new file instead (Open mode with RANDO=n).
+    preview_boot.new_file = renderOpt("NEWFILE", &opt_buf) != null;
+    // SRAM=path reads that file's three save slots, as the game reads
+    // saves/sram.dat, to look at the file select from power-on.
+    if (renderOpt("SRAM", &opt_buf)) |p| {
+        var path: [513:0]u8 = undefined;
+        @memcpy(path[0..p.len], p);
+        path[p.len] = 0;
+        const f = std.c.fopen(&path, "rb") orelse {
+            std.debug.print("--render: can't read SRAM file {s}\n", .{p});
+            return 1;
+        };
+        _ = std.c.fread(g_zenv.sram.?, 1, 8192, f);
+        _ = std.c.fclose(f);
+    }
+    // AUTOPICK=1 (with --rando) has the file select go straight into the
+    // first file, or naming one, as the menu's Continue and New Seed do.
+    if (renderOpt("AUTOPICK", &opt_buf) != null) rando_save.auto_pick = true;
     // ENTRANCE=n goes in through dungeon entrance n first (0x.. for hex), the
     // way continuing a save made in a dungeon does: a way to any room.
     if (std.c.getenv("ENTRANCE")) |e| {
@@ -514,6 +610,35 @@ fn renderToFile(ref_arg: [*:0]const u8, script: [*:0]const u8, out: [*:0]const u
             vars.g_ram[addr] = std.fmt.parseInt(u8, poke[colon + 1 ..], 0) catch return 1;
         }
     }
+    if (renderOpt("RECEIVE", &opt_buf)) |r| render_receive.parse(r);
+    // SAY=msg@frame opens message msg (0x.. for hex) that many frames in,
+    // as a sign or a telepathic tile would.
+    if (renderOpt("SAY", &opt_buf)) |m| render_say.parse(m);
+    // LATEPOKE=frame:addr:value;... is POKE that many frames in, once the
+    // game's under way (0x20:0x80 moves Link down to y 0x..80).
+    if (renderOpt("LATEPOKE", &opt_buf)) |m| render_say.parsePokes(m);
+    // TRACKER=overlay|window|off draws the built-in randomizer's tracker
+    // with a RANDO=n picture, at twice the size;
+    // TRACKER_OPTS="Size=compact;Maps=current" sets its options.
+    var tracker_buf: [32]u8 = undefined;
+    const tracker_mode: ?tracker.Mode = if (renderOpt("TRACKER", &tracker_buf)) |t| tracker.Mode.fromName(t) orelse .overlay else null;
+    if (tracker_mode) |m| config.g_tracker = @tagName(m);
+    // TRACKER_CLICK="x,y;x,y,right" clicks the tracker at points in its
+    // own layout units, and TRACKER_HOVER="x,y" leaves the pointer there.
+    if (renderOpt("TRACKER_CLICK", &opt_buf)) |t| tracker_native.g_preview.parseClicks(t);
+    if (renderOpt("TRACKER_HOVER", &opt_buf)) |t| tracker_native.g_preview.parseHover(t);
+    // TRACKER_FULL=1 brings the tracker up over the whole picture, as its
+    // button does; letters move its cursor first (TRACKER_FULL=RRD).
+    if (renderOpt("TRACKER_FULL", &opt_buf)) |t| tracker_native.g_preview.parseFull(t);
+    if (renderOpt("TRACKER_OPTS", &opt_buf)) |t| {
+        var kvs = std.mem.tokenizeScalar(u8, t, ';');
+        while (kvs.next()) |kv| {
+            const eq = std.mem.indexOfScalar(u8, kv, '=') orelse continue;
+            var key: [64]u8 = undefined;
+            const k = std.fmt.bufPrint(&key, "Tracker{s}", .{kv[0..eq]}) catch continue;
+            if (!config.g_tracker_opts.set(k, kv[eq + 1 ..])) std.debug.print("TRACKER_OPTS: {s}?\n", .{kv});
+        }
+    }
 
     // Every frame's drawn, as in the window, though only the last is kept:
     // the lighting and particles carry things over from one drawn frame to
@@ -528,16 +653,22 @@ fn renderToFile(ref_arg: [*:0]const u8, script: [*:0]const u8, out: [*:0]const u
             return 1;
         };
         for (0..step.frames) |_| {
+            render_receive.tick();
+            render_say.tick();
             _ = ZeldaRunFrame(step.buttons);
             rumble.reset();
+            tracker_native.afterFrame();
             ZeldaDrawPpuFrame(@ptrCast(scratch.ptr), scratch_w * 4, g_ppu_render_flags & ~kPpuRenderFlags_4x4Mode7);
         }
     }
 
-    if (std.c.getenv("ENTRANCE") != null or renderOpt("ROOM", &opt_buf) != null) std.debug.print("room 0x{x:0>3}, lights out {d}, lantern {d}, lit torches {d}, layers 0x{x:0>2}/0x{x:0>2}\n", .{
+    if (std.c.getenv("ENTRANCE") != null or renderOpt("ROOM", &opt_buf) != null) std.debug.print("room 0x{x:0>3}, lights out {d}, lantern {d}, lit torches {d}, layers 0x{x:0>2}/0x{x:0>2}, Link at 0x{x:0>4},0x{x:0>4}, scroll 0x{x:0>4},0x{x:0>4}, module 0x{x:0>2}/0x{x:0>2}\n", .{
         vars.dungeon_room_index.*,            vars.dung_want_lights_out.*,
         vars.hdr_dungeon_dark_with_lantern.*, vars.dung_num_lit_torches.*,
         vars.TM_copy.*,                       vars.TS_copy.*,
+        vars.link_x_coord.*,                  vars.link_y_coord.*,
+        vars.BG2HOFS_copy2.*,                 vars.BG2VOFS_copy2.*,
+        vars.main_module_index.*,             vars.submodule_index.*,
     });
 
     const width: usize = @intCast(g_snes_width);
@@ -551,9 +682,19 @@ fn renderToFile(ref_arg: [*:0]const u8, script: [*:0]const u8, out: [*:0]const u
     lighting.g_gpu = crt_name != null;
     ZeldaDrawPpuFrame(@ptrCast(pixels.ptr), width * 4, g_ppu_render_flags & ~kPpuRenderFlags_4x4Mode7);
     title_dx.drawOver(@ptrCast(pixels.ptr), width * 4, width, height, 1);
+    @import("select_file.zig").drawOver(@ptrCast(pixels.ptr), width * 4, width, height, 1);
     settings_menu.drawOver(@ptrCast(pixels.ptr), width * 4, width, height, 1);
     lighting.g_gpu = false;
     const light = lighting.takeGpuFrame(@ptrCast(pixels.ptr), width * 4);
+    if (tracker_mode != null and crt_name == null and tracker_native.shown()) {
+        const shot = tracker_native.compose(std.heap.c_allocator, pixels, width, height) catch return 1;
+        defer std.heap.c_allocator.free(shot.px);
+        frame_capture.writeBmp(out, shot.px, shot.w, shot.h) catch |err| {
+            std.debug.print("--render: could not write {s}: {s}\n", .{ out, @errorName(err) });
+            return 1;
+        };
+        return 0;
+    }
     if (crt_name) |name| return crtShot(pixels, width, height, name, out, light);
     frame_capture.writeBmp(out, pixels, width, height) catch |err| {
         std.debug.print("--render: could not write {s}: {s}\n", .{ out, @errorName(err) });
@@ -640,29 +781,13 @@ fn crtShot(pixels: []u32, width: usize, height: usize, name: []const u8, out: [*
     return 0;
 }
 
-/// The randomizer's frame: the game at double size, with the tracker.
-fn DrawRandoFrame() void {
-    var pixel_buffer: [*c]u8 = null;
-    var pitch: c_int = 0;
-    g_renderer_funcs.BeginDraw.?(rando.canvasWidth(), rando.canvasHeight(), &pixel_buffer, &pitch);
-    if (pixel_buffer == null) return;
-    rando.draw(pixel_buffer, @intCast(pitch));
-    g_rando_frame = true;
-    defer g_rando_frame = false;
-    g_renderer_funcs.EndDraw.?();
-}
-
 fn crtPreset() crt.Preset {
     return std.enums.fromInt(crt.Preset, config.g_config.crt_filter) orelse .off;
 }
 
 /// Set while a frame of the port's own is being shown, which the CRT filter,
-/// the curve and the bezel draw over; the randomizer's frame, tracker and
-/// all, goes without.
+/// the curve and the bezel draw over.
 var g_port_frame = false;
-/// The same for a randomizer seed's frame, whose game alone gets the look:
-/// the tracker beside or over it stays crisp.
-var g_rando_frame = false;
 
 fn crtWanted() bool {
     return crtPreset() != .off or config.g_config.crt_curvature != 0 or config.g_config.crt_bezel or
@@ -705,6 +830,19 @@ fn pictureHeight() c_int {
     return @min(h, @divTrunc(w * g_snes_height, @max(g_snes_width, 1)));
 }
 
+/// The renderer's units to a SNES pixel across and down: 1 with the
+/// picture letterboxed to its shape, or the window's own pixels when it's
+/// stretched to fill it.
+fn renderUnits() [2]f32 {
+    var lw: c_int = 0;
+    var lh: c_int = 0;
+    var mode: c.SDL_RendererLogicalPresentation = c.SDL_LOGICAL_PRESENTATION_DISABLED;
+    _ = c.SDL_GetRenderLogicalPresentation(g_renderer, &lw, &lh, &mode);
+    if (mode != c.SDL_LOGICAL_PRESENTATION_DISABLED) return .{ 1, 1 };
+    _ = c.SDL_GetCurrentRenderOutputSize(g_renderer, &lw, &lh);
+    return .{ @as(f32, @floatFromInt(lw)) / @as(f32, @floatFromInt(@max(g_snes_width, 1))), @as(f32, @floatFromInt(lh)) / @as(f32, @floatFromInt(@max(g_snes_height, 1))) };
+}
+
 fn DrawPpuFrameWithPerf() void {
     const ppu: *Ppu = @ptrCast(@alignCast(g_zenv.ppu.?));
     const render_scale = ppu_mod.PpuGetCurrentRenderScale(ppu, g_ppu_render_flags);
@@ -738,9 +876,11 @@ fn drawFrame(pixel_buffer: [*c]u8, pitch: c_int, render_scale: c_int) void {
     }
     lighting.g_gpu = false;
     title_dx.drawOver(pixel_buffer, @intCast(pitch), @intCast(g_snes_width), @intCast(g_snes_height), @intCast(render_scale));
+    @import("select_file.zig").drawOver(pixel_buffer, @intCast(pitch), @intCast(g_snes_width), @intCast(g_snes_height), @intCast(render_scale));
     settings_menu.drawOver(pixel_buffer, @intCast(pitch), @intCast(g_snes_width), @intCast(g_snes_height), @intCast(render_scale));
     achievements.hidden = settings_menu.isOpen();
     achievements.drawOver(pixel_buffer, @intCast(pitch), @intCast(g_snes_width), @intCast(g_snes_height), @intCast(render_scale));
+    tracker_native.drawToast(pixel_buffer, @intCast(pitch), @intCast(g_snes_width), @intCast(g_snes_height), @intCast(render_scale));
     if (g_display_perf)
         RenderNumber(pixel_buffer + @as(usize, @intCast(pitch * render_scale)), @intCast(pitch), g_curr_fps, render_scale == 4);
     g_light_frame = lighting.takeGpuFrame(pixel_buffer, @intCast(pitch));
@@ -771,9 +911,7 @@ fn AudioCallback(
     c.SDL_LockMutex(g_audio_mutex);
     while (len > 0) {
         if (@intFromPtr(g_audiobuffer_end.?) - @intFromPtr(g_audiobuffer_cur.?) == 0) {
-            if (rando.g_active) {
-                rando.takeAudio(@ptrCast(@alignCast(g_audiobuffer.?)), @intCast(g_frames_per_block), g_audio_channels);
-            } else audio.ZeldaRenderAudio(@ptrCast(@alignCast(g_audiobuffer.?)), g_frames_per_block, g_audio_channels);
+            audio.ZeldaRenderAudio(@ptrCast(@alignCast(g_audiobuffer.?)), g_frames_per_block, g_audio_channels);
             g_audiobuffer_cur = g_audiobuffer;
             g_audiobuffer_end = g_audiobuffer.? +
                 @as(usize, @intCast(g_frames_per_block)) * g_audio_channels * @sizeOf(i16);
@@ -785,7 +923,7 @@ fn AudioCallback(
         len -= n;
     }
 
-    if (!rando.g_active) audio.ZeldaDiscardUnusedAudioFrames();
+    audio.ZeldaDiscardUnusedAudioFrames();
     c.SDL_UnlockMutex(g_audio_mutex);
 }
 
@@ -854,9 +992,8 @@ fn SdlRenderer_Init(window: ?*c.SDL_Window) callconv(.c) bool {
         _ = c.SDL_SetRenderLogicalPresentation(renderer, g_snes_width, g_snes_height, c.SDL_LOGICAL_PRESENTATION_LETTERBOX);
 
     const tex_mult: c_int = if (g_ppu_render_flags & kPpuRenderFlags_4x4Mode7 != 0) 4 else 1;
-    // A randomizer seed draws at double size, with room for the tracker.
-    const tex_w = if (rando.g_active) rando.kMaxGameW + rando.kMaxPanelW else g_snes_width * tex_mult;
-    const tex_h = if (rando.g_active) rando.kGameH else g_snes_height * tex_mult;
+    const tex_w = g_snes_width * tex_mult;
+    const tex_h = g_snes_height * tex_mult;
     // SDL_HINT_RENDER_SCALE_QUALITY was replaced by a per-texture scale mode,
     // which defaults to linear, so nearest is asked for in ensureTexture.
     return ensureTexture(tex_w, tex_h);
@@ -932,17 +1069,18 @@ fn SdlRenderer_EndDraw() callconv(.c) void {
         }
     }
     _ = c.SDL_RenderClear(g_renderer);
-    if (!((g_port_frame or g_rando_frame) and crtWanted() and presentCrt(shown, src))) {
+    if (!(g_port_frame and crtWanted() and presentCrt(shown, src))) {
         _ = c.SDL_SetTextureScaleMode(shown, textureScaleMode());
         _ = c.SDL_RenderTexture(g_renderer, shown, &src, null);
     }
+    // The built-in randomizer's tracker, beside the game or over it.
+    if (g_port_frame and tracker_native.shown())
+        tracker_native.present(g_renderer.?, g_snes_width, g_snes_height, renderUnits());
     _ = c.SDL_RenderPresent(g_renderer); // vsyncs to 60 FPS?
 }
 
 /// Shows the frame through the CRT filter, sharp scaling or xBR, with the
-/// curve and the bezel. For a randomizer seed, the game part alone, and the
-/// tracker beside it or over it as it is. False if it couldn't, for the
-/// plain frame instead.
+/// curve and the bezel. False if it couldn't, for the plain frame instead.
 fn presentCrt(frame: *c.SDL_Texture, src: c.SDL_FRect) bool {
     const r = g_renderer.?;
     // The picture's area in the renderer's own coordinates, and what that
@@ -958,34 +1096,11 @@ fn presentCrt(frame: *c.SDL_Texture, src: c.SDL_FRect) bool {
     const fw: f32 = @floatFromInt(lw);
     const to_px = pixels.w / @max(fw, 1);
 
-    // The game's part of the frame, as the frame's pixels and as the
-    // renderer's coordinates, which for a seed are half of those.
-    var game_src = src;
-    var snes_w = g_snes_width;
-    var snes_h = g_snes_height;
-    var area = c.SDL_FRect{ .x = 0, .y = 0, .w = fw, .h = @floatFromInt(lh) };
-    const lay: ?rando.Layout = if (g_rando_frame) rando.layout() else null;
-    const k: f32 = rando.kScale;
-    if (lay) |l| {
-        game_src = .{ .x = @floatFromInt(l.game.x), .y = 0, .w = @floatFromInt(l.game.w), .h = @floatFromInt(l.game.h) };
-        snes_w = @intCast(l.game.w / rando.kScale);
-        snes_h = @intCast(l.game.h / rando.kScale);
-        area = .{ .x = game_src.x / k, .y = 0, .w = game_src.w / k, .h = game_src.h / k };
-    }
-    const f = crt_gpu.draw(r, frame, game_src, snes_w, snes_h, crtPreset(), crtTuning(), frameScale(), config.g_config.crt_bezel, config.g_config.pixel_scaling == 3, crt_gpu.hdrOf(r)) orelse return false;
+    // The game's part of the frame, in the renderer's coordinates.
+    const area = c.SDL_FRect{ .x = 0, .y = 0, .w = fw, .h = @floatFromInt(lh) };
+    const f = crt_gpu.draw(r, frame, src, g_snes_width, g_snes_height, crtPreset(), crtTuning(), frameScale(), config.g_config.crt_bezel, config.g_config.pixel_scaling == 3, crt_gpu.hdrOf(r)) orelse return false;
     const game_px = c.SDL_FRect{ .x = pixels.x + area.x * to_px, .y = pixels.y + area.y * to_px, .w = area.w * to_px, .h = area.h * to_px };
     crt_gpu.present(r, f, area, game_px, @as(f32, @floatFromInt(config.g_config.crt_curvature)) / 100, config.g_config.crt_bezel);
-
-    // The tracker, crisp: the panel beside the game, or the box over it.
-    if (lay) |l| {
-        _ = c.SDL_SetTextureScaleMode(g_texture, c.SDL_SCALEMODE_NEAREST);
-        for ([_]?rando.Rect{ l.panel, l.overlay }) |maybe| {
-            const p = maybe orelse continue;
-            const from = c.SDL_FRect{ .x = @floatFromInt(p.x), .y = @floatFromInt(p.y), .w = @floatFromInt(p.w), .h = @floatFromInt(p.h) };
-            const to = c.SDL_FRect{ .x = from.x / k, .y = from.y / k, .w = from.w / k, .h = from.h / k };
-            _ = c.SDL_RenderTexture(r, g_texture, &from, &to);
-        }
-    }
     return true;
 }
 
@@ -1042,8 +1157,6 @@ fn zeldaMain(argc_in: c_int, argv_in: [*][*:0]u8) callconv(.c) c_int {
     var argv = argv_in + 1;
     var config_file: ?[*:0]const u8 = null;
     const alloc = std.heap.c_allocator;
-    // A randomizer seed to play in the emulator instead of the port.
-    var rando_rom: ?[:0]const u8 = null;
 
     // `zelda3 tools [command]` is the asset tools. A command runs where it
     // was typed and exits; no command opens their window, which closes into
@@ -1058,28 +1171,11 @@ fn zeldaMain(argc_in: c_int, argv_in: [*][*:0]u8) callconv(.c) c_int {
         argc = 0;
     }
 
-    // `--seed-info <rom>` prints what a randomizer seed says about itself.
-    if (argc == 2 and strcmp(argv[0], "--seed-info") == 0) {
-        const data = @import("fileio.zig").readWholeFile(alloc, argv[1]) catch return 1;
-        defer alloc.free(data);
-        const si = @import("seed_info.zig");
-        const info = si.read(data);
-        std.debug.print("{s}\nhash:", .{info.titleText()});
-        for (info.hash) |h| std.debug.print(" {s}", .{si.kHashIcons[h]});
-        std.debug.print("\nlogic {s} | {s} | mode {s} | goal {s} ({d})\ncrystals: tower {d} ganon {d} | swordless {} | maps/compasses {} keys {} big keys {} retro {}\nquickswap {} pseudoboots {} silvers {s} menu {s} beep {s} hearts {s} timer {s} items {d} tournament {}\nlimits sword {d} shield {d} armor {d} bottles {d} bow {d}\n", .{ info.logic, info.game_type, info.mode, info.goal, info.goal_count, info.tower_crystals, info.ganon_crystals, info.swordless, info.shuffled_maps_compasses, info.shuffled_keys, info.shuffled_big_keys, info.retro_keys, info.quickswap, info.pseudo_boots, info.silvers, info.menu_speed, info.heart_beep, info.heart_color, info.timer, info.total_items, info.tournament, info.limits.sword, info.limits.shield, info.limits.armor, info.limits.bottles, info.limits.bow });
-        var buf: [32][]const u8 = undefined;
-        std.debug.print("start:", .{});
-        for (si.startingItems(&info, &buf)) |n| std.debug.print(" {s},", .{n});
-        std.debug.print("\nMM {s} TR {s}\n", .{ si.medallionName(info.misery_mire), si.medallionName(info.turtle_rock) });
-        for (si.kPrizeDungeons, 0..) |d, i| std.debug.print("  {s}: {s}\n", .{ d.name, si.prizeName(info.prizes[i]) });
-        return 0;
-    }
-
-    // `--menu-shot <screen> <out.bmp> [seed]` draws a menu screen with no
-    // window, for working on it. Paths should be absolute.
-    if ((argc == 3 or argc == 4) and strcmp(argv[0], "--menu-shot") == 0) {
+    // `--menu-shot <screen> <out.bmp>` draws a menu screen with no window,
+    // for working on it. Paths should be absolute.
+    if (argc == 3 and strcmp(argv[0], "--menu-shot") == 0) {
         menu.enterDataDirectory();
-        menu.screenshot(alloc, std.mem.span(argv[1]), argv[2], if (argc == 4) std.mem.span(argv[3]) else null) catch |err| {
+        menu.screenshot(alloc, std.mem.span(argv[1]), argv[2]) catch |err| {
             std.debug.print("--menu-shot: {s}\n", .{@errorName(err)});
             return 1;
         };
@@ -1098,10 +1194,59 @@ fn zeldaMain(argc_in: c_int, argv_in: [*][*:0]u8) callconv(.c) c_int {
         return if (updater.updateFromCommandLine(updater.Channel.fromName(std.mem.span(argv[1])))) 0 else 1;
     }
 
-    // `--emu-render <rom> <script> <out.bmp>` is the same for a ROM run in
-    // the emulator, such as a randomizer seed.
-    if (argc == 4 and strcmp(argv[0], "--emu-render") == 0) {
-        return emuRenderToFile(argv[1], argv[2], argv[3]);
+    // `--rando <seed|random>` plays the built-in randomizer as the start
+    // menu's Randomizer screen does, without the menu: the next new file made
+    // at the file select is randomized with that seed, at the default
+    // settings. It can go before the
+    // other options too, as in `--rando 7 --render - <script> <out.bmp>`.
+    var built_in_rando = false;
+    if (argc >= 2 and strcmp(argv[0], "--rando") == 0) {
+        const seed = rando_save.parseSeed(std.mem.span(argv[1])) orelse {
+            std.debug.print("--rando: the seed is a number, or random\n", .{});
+            return 1;
+        };
+        // Its folder's made once the data directory's been entered, below.
+        rando_save.setPending(seed, .{});
+        built_in_rando = true;
+        argc -= 2;
+        argv += 2;
+    }
+    // `--race <file.dxrace>` plays a race seed (rando/race.zig) the same way,
+    // in its race's folder, its seed kept out of sight. The file's read now,
+    // before the data directory's entered.
+    var cli_race: ?@import("rando/race.zig").Race = null;
+    if (argc >= 2 and strcmp(argv[0], "--race") == 0) {
+        const race = @import("rando/race.zig");
+        // A locked one wants `--password <its password>` after it.
+        const password: ?[*:0]const u8 = if (argc >= 4 and strcmp(argv[2], "--password") == 0) argv[3] else null;
+        const file = race.readAny(argv[1]) catch |err| {
+            std.debug.print("--race: {s}\n", .{race.errorText(err)});
+            return 1;
+        };
+        const r = switch (file) {
+            .open => |open| open,
+            .locked => |locked| locked: {
+                const typed = password orelse {
+                    std.debug.print("--race: that race seed is locked: add --password <its password>\n", .{});
+                    return 1;
+                };
+                const pw = race.parsePassword(std.mem.span(typed)) orelse {
+                    std.debug.print("--race: a password is sixteen letters and digits, XXXX-XXXX-XXXX-XXXX\n", .{});
+                    return 1;
+                };
+                break :locked locked.unlock(pw) catch |err| {
+                    std.debug.print("--race: {s}\n", .{race.errorText(err)});
+                    return 1;
+                };
+            },
+        };
+        rando_save.setPending(r.seed, r.settings);
+        rando_save.pending_race = r.spoilers;
+        cli_race = r;
+        built_in_rando = true;
+        const used: c_int = if (password != null) 4 else 2;
+        argc -= used;
+        argv += @intCast(used);
     }
 
     // `--render <ref> <script> <out.bmp>` plays a script from a snapshot with
@@ -1158,14 +1303,12 @@ fn zeldaMain(argc_in: c_int, argv_in: [*][*:0]u8) callconv(.c) c_int {
         argc -= 2;
         argv += 2;
     }
-    // A randomizer seed on the command line plays in the emulator; any other
-    // ROM there is the original to compare the port against.
-    // The game moves into its data directory next, so the seed's path is
-    // pinned down first.
-    var seed_path_buf: [4096]u8 = undefined;
-    if (render_request == null and verify_request == null and argc == 1 and menu.isRandomizerRom(std.mem.span(argv[0]))) {
-        rando_rom = absolutePath(argv[0], &seed_path_buf) orelse std.mem.span(argv[0]);
-        argc = 0;
+    // A ROM on the command line is the original to compare the port
+    // against. An alttpr.com seed isn't one; those have a player of their
+    // own.
+    if (render_request == null and verify_request == null and argc == 1 and menu.isAlttprSeed(std.mem.span(argv[0]))) {
+        std.debug.print("{s} is an alttpr.com seed. Play it with alttpr-player.\n", .{argv[0]});
+        return 1;
     }
     if (render_request != null or verify_request != null or config_file != null) {
         // No menu for these either.
@@ -1180,36 +1323,37 @@ fn zeldaMain(argc_in: c_int, argv_in: [*][*:0]u8) callconv(.c) c_int {
         // misbehave in ways that look like game bugs. A mod's or a
         // translation's are this version's, and go straight in. Comparing
         // against a ROM (zelda3 <rom>) is a developer tool and goes straight in.
-        // A seed always gets its options screen first.
-        if (open_tools or rando_rom != null or (argc == 0 and (!menu.checkAssets(alloc).playable() or menu.wantsStartMenu(alloc)))) {
+        if (open_tools or (argc == 0 and (!menu.checkAssets(alloc).playable() or (!built_in_rando and menu.wantsStartMenu(alloc))))) {
             // `zelda3 tools` opens the menu on them.
             menu.g_open_tools = open_tools;
-            const outcome = menu.run(alloc, rando_rom) catch |err| {
+            const outcome = menu.run(alloc) catch |err| {
                 std.debug.print("The start menu failed: {s}\n", .{@errorName(err)});
                 return 1;
             };
-            switch (outcome) {
-                .quit => return 0,
-                .randomizer => rando_rom = menu.g_randomizer_rom,
-                // Backed out of the seed and chose the normal game instead.
-                .play => rando_rom = null,
-            }
+            if (outcome == .quit) return 0;
         }
     }
     ParseConfigFile(config_file);
     if (render_request != null) applyRenderSets();
-    if (rando_rom) |path| {
-        // A seed needs none of the port: no asset file, no game state.
-        const mode = tracker.Mode.fromName(config.g_tracker) orelse .panel;
-        rando.start(alloc, path, mode) catch |err| {
-            std.debug.print("Could not start the randomizer seed {s}: {s}\n", .{ path, @errorName(err) });
-            return 1;
-        };
-        g_snes_width = @divExact(rando.canvasWidth(), rando.kScale);
-        g_snes_height = @divExact(rando.canvasHeight(), rando.kScale);
-        if (config.g_config.audio_freq < 11025 or config.g_config.audio_freq > 48000)
-            config.g_config.audio_freq = kDefaultFreq;
-    } else portSetup();
+    // --rando's seed gets a folder of its own for its saves, as the menu's
+    // New Seed gives one.
+    if (render_request == null and cli_race != null) {
+        const r = cli_race.?;
+        var dir_buf: [128]u8 = undefined;
+        if (@import("rando/seed_saves.zig").raceRun(&dir_buf, r.code, true)) |run| {
+            rando_save.startRun(run.dir, r.seed, r.settings);
+            rando_save.pending_race = r.spoilers;
+            std.debug.print("Race seed: {s}, saved in {s}\n", .{ if (run.has_file) "continuing" else "a new game", run.dir });
+        } else |err| std.debug.print("Race seed: couldn't make a folder for its saves: {s}\n", .{@errorName(err)});
+    }
+    if (render_request == null and rando_save.session() and !rando_save.hasRunDir()) {
+        var dir_buf: [128]u8 = undefined;
+        if (@import("rando/seed_saves.zig").newRun(&dir_buf, rando_save.pending_seed.?, rando_save.pending_settings)) |dir| {
+            rando_save.startRun(dir, rando_save.pending_seed.?, rando_save.pending_settings);
+            std.debug.print("Randomizer seed {d}: a new game, saved in {s}\n", .{ rando_save.pending_seed.?, dir });
+        } else |err| std.debug.print("Randomizer: couldn't make a folder for seed {d}'s saves: {s}\n", .{ rando_save.pending_seed.?, @errorName(err) });
+    }
+    portSetup();
 
     if (render_request) |r| return renderToFile(r[0], r[1], r[2]);
     if (verify_request) |v| return verifyAgainstRom(v[0], v[1]);
@@ -1318,8 +1462,7 @@ fn zeldaMain(argc_in: c_int, argv_in: [*][*:0]u8) callconv(.c) c_int {
     // Not while the game is being compared against the original.
     if (settings_menu.enabled) achievements.init(std.heap.c_allocator);
 
-    // A seed keeps its own save beside it; this is the port's.
-    if (!rando.g_active) ZeldaReadSram();
+    ZeldaReadSram();
 
     // SDL3 enumerates joysticks by instance id instead of by index.
     var joystick_count: c_int = 0;
@@ -1337,7 +1480,7 @@ fn zeldaMain(argc_in: c_int, argv_in: [*][*:0]u8) callconv(.c) c_int {
     var frameCtr: u32 = 0;
     var audiopaused = true;
 
-    if (config.g_config.autosave and !rando.g_active)
+    if (config.g_config.autosave)
         HandleCommand(kKeys_Load + 0, true);
 
     while (running) {
@@ -1365,11 +1508,18 @@ fn zeldaMain(argc_in: c_int, argv_in: [*][*:0]u8) callconv(.c) c_int {
                     else => {},
                 }
             }
-            // Closing the tracker's window puts it back beside the game.
-            if (rando.handleEvent(&event)) {
-                RandoLayoutChanged();
+            // The built-in randomizer's tracker, in its window or full
+            // screen.
+            if (tracker_native.handleEvent(&event)) {
+                if (event.type == c.SDL_EVENT_MOUSE_MOTION) cursorMoved();
                 continue;
             }
+            // The pointer over its panel or overlay is the tracker's, never
+            // the game's.
+            if (g_renderer) |r| if (tracker_native.handleGameMouse(r, &event)) {
+                cursorMoved();
+                continue;
+            };
             switch (event.type) {
                 c.SDL_EVENT_GAMEPAD_ADDED => OpenOneGamepad(event.gdevice.which),
                 c.SDL_EVENT_GAMEPAD_AXIS_MOTION => HandleGamepadAxisInput(event.gaxis.which, event.gaxis.axis, event.gaxis.value),
@@ -1427,22 +1577,23 @@ fn zeldaMain(argc_in: c_int, argv_in: [*][*:0]u8) callconv(.c) c_int {
             g_gamepad_buttons = 0;
         inputs |= g_gamepad_buttons;
 
+        // The built-in randomizer's tracker brought up over the whole
+        // picture takes the pad, and the game waits under it.
+        var game_runs = true;
+        if (tracker_native.filterPad(@intCast(inputs & 0xfff))) |pad| {
+            inputs = (inputs & ~@as(c_int, 0xfff)) | pad;
+        } else game_runs = false;
+
         var is_replay = false;
         c.SDL_LockMutex(g_audio_mutex);
-        if (rando.g_active) {
-            rando.runFrame(@intCast(inputs & 0xfff));
-            rando.makeAudio(@intCast(g_frames_per_block), g_audio_channels);
-        } else is_replay = ZeldaRunFrame(inputs);
+        if (game_runs) is_replay = ZeldaRunFrame(inputs);
         c.SDL_UnlockMutex(g_audio_mutex);
 
-        // A replay is someone else's playthrough, so it doesn't shake the pad,
-        // and a randomizer seed isn't the port, so the port's rumble can't read it.
-        if (is_replay) {
+        // A replay is someone else's playthrough, so it doesn't shake the pad.
+        if (!game_runs) {
+            // Nothing happened to shake it.
+        } else if (is_replay) {
             rumble.reset();
-        } else if (rando.g_active) {
-            // The seed's ram is mirrored where the rumble looks for the port's.
-            const sfx = rando.soundEffects();
-            rumble.afterFrame(sfx[0], sfx[1]);
         } else {
             rumble.afterFrame(audio.lastSoundEffect1(), audio.lastSoundEffect2());
             achievements.afterFrame();
@@ -1456,10 +1607,9 @@ fn zeldaMain(argc_in: c_int, argv_in: [*][*:0]u8) callconv(.c) c_int {
             continue;
         }
 
-        if (rando.g_active) {
-            DrawRandoFrame();
-            rando.presentWindow();
-        } else DrawPpuFrameWithPerf();
+        tracker_native.afterFrame();
+        DrawPpuFrameWithPerf();
+        tracker_native.presentWindow();
 
         if (config.g_config.display_perf_title) {
             var title: [60]u8 = undefined;
@@ -1486,9 +1636,8 @@ fn zeldaMain(argc_in: c_int, argv_in: [*][*:0]u8) callconv(.c) c_int {
             }
         }
     }
-    if (config.g_config.autosave and !rando.g_active)
+    if (config.g_config.autosave)
         HandleCommand(kKeys_Save + 0, true);
-    rando.stop();
 
     // clean sdl
     if (g_audio_stream) |stream| {
@@ -1613,8 +1762,7 @@ fn HandleCommand(j: u32, pressed: bool) void {
     }
 
     if (j == kKeys_Turbo) {
-        // A seed is a race: no fast-forwarding through it.
-        g_turbo = pressed and !rando.g_active;
+        g_turbo = pressed;
         return;
     }
 
@@ -1633,45 +1781,13 @@ pub export fn ZeldaApuUnlock() callconv(.c) void {
     c.SDL_UnlockMutex(g_audio_mutex);
 }
 
-extern fn _fullpath(abs: [*]u8, rel: [*:0]const u8, max: usize) ?[*:0]u8;
-
-/// A path made absolute, so it still points at the same file after the game
-/// moves into its data directory. Windows has no realpath; _fullpath is its
-/// equivalent.
-fn absolutePath(path: [*:0]const u8, buf: *[4096]u8) ?[:0]const u8 {
-    const p: ?[*:0]u8 = if (builtin.os.tag == .windows)
-        _fullpath(buf, path, buf.len)
-    else if (std.c.realpath(path, buf)) |r| @ptrCast(r) else null;
-    return if (p) |r| std.mem.span(r) else null;
-}
-
-/// The tracker moved in or out of the game's window, which changes the
-/// picture's shape: resize to fit it rather than squash it.
-fn RandoLayoutChanged() void {
-    g_snes_width = @divExact(rando.canvasWidth(), rando.kScale);
-    if (g_renderer) |r| {
-        if (!config.g_config.ignore_aspect_ratio)
-            _ = c.SDL_SetRenderLogicalPresentation(r, g_snes_width, g_snes_height, c.SDL_LOGICAL_PRESENTATION_LETTERBOX);
-    }
-    ChangeWindowScale(0);
-}
-
 fn HandleCommand_Locked(j: u32, pressed: bool) void {
     if (!pressed)
         return;
-    if (rando.g_active) {
-        // A seed is the real game: no snapshots and no cheats, and the keys
-        // that only make sense for the port do randomizer things instead.
-        switch (j) {
-            kKeys_Fullscreen, kKeys_Pause, kKeys_PauseDimmed, kKeys_WindowBigger, kKeys_WindowSmaller, kKeys_DisplayPerf, kKeys_VolumeUp, kKeys_VolumeDown => {},
-            kKeys_Reset => return rando.reset(),
-            kKeys_ReplayTurbo => {
-                rando.cycleMode();
-                RandoLayoutChanged();
-                return;
-            },
-            else => return,
-        }
+    // T moves the built-in randomizer's tracker along.
+    if (j == kKeys_ReplayTurbo and tracker_native.shown()) {
+        tracker_native.cycleMode();
+        return;
     }
     // Loading, replaying or resetting changes health in one step, which the
     // rumble would otherwise take for a hit.
@@ -1787,11 +1903,30 @@ fn RemapSdlButton(button: u8) c_int {
     return config.gamepadButtonFromSdl(button);
 }
 
+/// Gives the game's window the keyboard back: a tracker window opening
+/// takes it, and closing one can leave no window of ours with it.
+pub fn focusGameWindow() void {
+    if (g_window) |w| _ = c.SDL_RaiseWindow(w);
+}
+
+/// The game's window, for a tracker window to open beside.
+pub fn gameWindow() ?*c.SDL_Window {
+    return g_window;
+}
+
 fn HandleGamepadInput(button: c_int, pressed: bool) void {
     const bit = @as(u32, 1) << @intCast(button);
     if ((g_gamepad_modifiers & bit != 0) == pressed)
         return;
     g_gamepad_modifiers ^= bit;
+    // The built-in randomizer's tracker can have a trigger, to bring it up
+    // over the whole picture; it's no button of the SNES pad's.
+    if (button == kGamepadBtn_L2 or button == kGamepadBtn_R2) {
+        if (pressed and tracker_native.trigger(button == kGamepadBtn_R2)) {
+            g_gamepad_last_cmd[@intCast(button)] = 0;
+            return;
+        }
+    }
     if (pressed)
         g_gamepad_last_cmd[@intCast(button)] = @intCast(FindCmdForGamepadButton(button, g_gamepad_modifiers));
     if (g_gamepad_last_cmd[@intCast(button)] != 0)

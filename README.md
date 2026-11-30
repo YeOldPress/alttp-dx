@@ -24,8 +24,8 @@ with the extras a modern re-release would have.
   challenges, with a banner when one unlocks
 - **Quality of life:** item switching with L and R, a second item on X, Save
   and Continue, and optional gameplay tweaks and bug fixes
-- **Randomizer:** play [alttpr.com](https://alttpr.com) seeds with an item
-  tracker that auto updates. 
+- **Randomizer:** a built-in one with alttpr.com's settings and presets, and
+  an item tracker that auto updates
 - **Modding and languages:** the tools are built in, under **Tools** on the
   start menu
 
@@ -277,13 +277,23 @@ style, **Import MSU-1** brings packs in as it always did.
 
 ## Randomizer
 
-Generate a seed on [alttpr.com](https://alttpr.com) from the Japanese 1.0 ROM,
-press **Randomizer** in the start menu, and drag the seed onto the window.
-Seeds play in a built-in SNES emulator, exactly as the randomizer made them,
-with an item tracker beside the game, over it, or in its own window.
+**Randomizer** in the start menu makes a seed here and plays it in the game
+itself, with everything this port adds: pick one of
+alttpr.com's presets or set its settings one by one (world state, glitches,
+item placement, dungeon items, accessibility, goal, crystals, swords, item
+pool and functionality, hints and boss shuffle), roll or type a seed, and
+play. Each seed keeps its own save, apart from the ordinary game's, and
+**Continue** lists them with their progress and settings. It's the
+[VT randomizer](https://github.com/sporchia/alttp_vt_randomizer)'s logic
+(alttpr.com's) ported over, every location randomized and every seed checked
+to be beatable. An item tracker goes over the game, in its own window or
+over the whole picture on a controller trigger; it colors what's in logic
+and takes clicks, for checks you've done and guesses at prizes and
+medallions. Seeds generated on [alttpr.com](https://alttpr.com) itself play
+in alttpr-player, a project of its own.
 
-[The randomizer guide](docs/randomizer.md) has the rest: the seed page, MSU-1
-for seeds, the tracker and its options.
+[The randomizer guide](docs/randomizer.md) has the rest: the randomizer's
+settings and how it differs from alttpr.com, the tracker and its options.
 
 ## Tools
 
@@ -372,11 +382,13 @@ https://discord.gg/AJJbJAzNNJ
   DSP upstream optimized, and the rest of the console that plays randomizer
   seeds.
 - The [ALttP Randomizer](https://alttpr.com) team: **sporchia** and the
-  [generator](https://github.com/sporchia/alttp_vt_randomizer), whose code says
-  where a seed keeps its settings, and **KatDevsGames** and the
+  [generator](https://github.com/sporchia/alttp_vt_randomizer) (MIT), whose
+  logic, item pool and fill the built-in randomizer is ported from, and whose
+  code says where a seed keeps its settings; and **KatDevsGames** and the
   [z3randomizer](https://github.com/KatDevsGames/z3randomizer) contributors,
-  whose code says where it keeps what you've found and how its MSU-1 tracks
-  work.
+  whose code shows how each item spot, Open mode and the item menu swap work
+  in the game, and says where it keeps what you've found and how its MSU-1
+  tracks work.
 - **kattothepast** and the [alttptracker](https://github.com/kattothepast/alttptracker)
   contributors, for which save data flag is which check and where each one
   sits on the map.

@@ -4,6 +4,7 @@ const vars = @import("variables.zig");
 const rtl = @import("zelda_rtl_types.zig");
 const settings_menu = @import("settings_menu.zig");
 const preview_boot = @import("preview_boot.zig");
+const rando_save = @import("rando/save.zig");
 
 const OamEnt = vars.OamEnt;
 const g_ram = &vars.g_ram;
@@ -330,6 +331,96 @@ pub export fn Intro_ValidateSram() callconv(.c) void { // 828054
     @memset(g_ram[0xd00..][0 .. 256 * 3], 0);
 }
 
+/// Over the file select's finished frame, as the title's DX is: each
+/// randomized file's seed under its name and, in a randomizer run, the
+/// seed its new files play.
+pub fn drawOver(pixels: [*]u8, pitch: usize, width: usize, height: usize, scale: usize) void {
+    if (vars.main_module_index.* != 1 or submodule_index.* != 5) return;
+    if (settings_menu.isOpen()) return;
+    const gfx = @import("game_gfx.zig");
+    const cv = gfx.Canvas{ .pixels = pixels, .pitch = pitch, .width = width, .height = height, .scale = scale };
+    drawRandoFileLabels(cv);
+    drawPendingSeed(cv);
+}
+
+/// Under each randomized file's name, its seed and preset, so a seed run
+/// can be told from a plain game (and one seed from another) before
+/// loading it.
+fn drawRandoFileLabels(cv: @import("game_gfx.zig").Canvas) void {
+    const gfx = @import("game_gfx.zig");
+    const options = @import("rando/options.zig");
+    for (0..3) |k| {
+        const block = (sram() + k * 0x500)[0..0x500];
+        if (readWord(block.ptr + 0x3E5) != 0x55AA) continue;
+        const info = rando_save.read(block) orelse continue;
+        // A file from before settings (version 1) was made with that day's
+        // defaults, which no preset is, so it shows just its seed.
+        const preset: ?[]const u8 = if (info.version == 1) null else if (info.settings) |s| options.presetShortName(s) else null;
+        var buf: [64]u8 = undefined;
+        // A race seed's never shows its seed (rando/race.zig), and a
+        // mystery's not its settings either.
+        if (info.race) |r| {
+            const race_line = if (r == .mystery or preset == null) "Race Seed" else std.fmt.bufPrint(&buf, "Race Seed, {s}", .{preset.?}) catch "Race Seed";
+            _ = cv.text(kRandoLabelX, kSelectFile_Draw_Y[k] + kRandoLabelDy, race_line, .{ 0x000000, 0xc8b070, 0x000000 });
+            continue;
+        }
+        var line = if (preset) |p|
+            std.fmt.bufPrint(&buf, "Seed {d}, {s}", .{ info.seed, p }) catch continue
+        else
+            std.fmt.bufPrint(&buf, "Seed {d}", .{info.seed}) catch continue;
+        // Shorter, when it'd run past the frame.
+        if (gfx.textWidth(line) > kRandoLabelRoom) if (preset) |p| {
+            line = std.fmt.bufPrint(&buf, "{d}, {s}", .{ info.seed, p }) catch continue;
+        };
+        if (gfx.textWidth(line) > kRandoLabelRoom)
+            line = std.fmt.bufPrint(&buf, "Seed {d}", .{info.seed}) catch continue;
+        const y: i32 = kSelectFile_Draw_Y[k] + kRandoLabelDy;
+        _ = cv.text(kRandoLabelX, y, line, .{ 0x000000, 0xc8b070, 0x000000 });
+    }
+}
+
+/// Lined up with the file's number, in the gap under its name, and how
+/// wide it can be before the frame.
+const kRandoLabelX = 76;
+const kRandoLabelDy = 17;
+const kRandoLabelRoom = 154;
+
+/// In a randomizer run (its own file select, saves/rando/), the line under
+/// the file list: the seed every new file plays.
+fn drawPendingSeed(cv: @import("game_gfx.zig").Canvas) void {
+    const seed = rando_save.pending_seed orelse return;
+    const gfx = @import("game_gfx.zig");
+    const options = @import("rando/options.zig");
+    var buf: [64]u8 = undefined;
+    const settings = rando_save.pending_settings;
+    if (rando_save.pending_race != null) {
+        const race_line = "New files play the race seed";
+        const rw = gfx.textWidth(race_line);
+        cv.fill(128 - @divTrunc(rw, 2) - 6, 210, rw + 12, 14, 0x000000);
+        _ = cv.text(128 - @divTrunc(rw, 2), 208, race_line, .{ 0x000000, 0xf8d830, 0x000000 });
+        return;
+    }
+    const plain = options.presetOf(settings) == .default;
+    const name = options.presetShortName(settings);
+    var line = if (plain)
+        std.fmt.bufPrint(&buf, "New randomizer files play seed {d}", .{seed}) catch return
+    else
+        std.fmt.bufPrint(&buf, "New randomizer files play seed {d}, {s}", .{ seed, name }) catch return;
+    // Shorter, when that runs off the screen.
+    if (gfx.textWidth(line) > 240) line = if (plain)
+        std.fmt.bufPrint(&buf, "New files play seed {d}", .{seed}) catch return
+    else
+        std.fmt.bufPrint(&buf, "New files play seed {d}, {s}", .{ seed, name }) catch return;
+    if (gfx.textWidth(line) > 240) line = if (plain)
+        std.fmt.bufPrint(&buf, "Seed {d}", .{seed}) catch return
+    else
+        std.fmt.bufPrint(&buf, "Seed {d}, {s}", .{ seed, name }) catch return;
+    const w = gfx.textWidth(line);
+    // On a dark strip of its own, under the list's frame.
+    cv.fill(128 - @divTrunc(w, 2) - 6, 210, w + 12, 14, 0x000000);
+    _ = cv.text(128 - @divTrunc(w, 2), 208, line, .{ 0x000000, 0xf8d830, 0x000000 });
+}
+
 pub export fn Module01_FileSelect() callconv(.c) void { // 8ccd7d
     BG3HOFS_copy2.* = 0;
     BG3VOFS_copy2.* = 0;
@@ -560,6 +651,23 @@ pub export fn FileSelect_Main() callconv(.c) void { // 8ccebd
     FileSelect_DrawFairy(kSelectFile_Faerie_X[selectfile_R16.*], kSelectFile_Faerie_Y[selectfile_R16.*]);
     nmi_load_bg_from_vram.* = 1;
 
+    // A randomizer run started from the menu's Continue or New Seed goes
+    // straight into its seed's file, or to naming one when there's none
+    // yet; after that the file select is the ordinary one.
+    if (rando_save.takeAutoPick()) {
+        for (0..3) |k| {
+            if (selectfile_arr1[k] == 0) continue;
+            selectfile_R16.* = @intCast(k);
+            return FileSelect_LoadFile(k);
+        }
+        selectfile_R16.* = 0;
+        selectfile_R17.* = 0;
+        main_module_index.* = 4;
+        submodule_index.* = 0;
+        subsubmodule_index.* = 0;
+        return;
+    }
+
     // The settings screen draws over this one and takes the pad while it's up.
     if (settings_menu.isOpen())
         return settings_menu.update();
@@ -586,10 +694,7 @@ pub export fn FileSelect_Main() callconv(.c) void { // 8ccebd
                 submodule_index.* = 0;
                 subsubmodule_index.* = 0;
             } else {
-                music_control.* = 0xf1;
-                srm_var1().* = @as(u16, selectfile_R16.*) * 2 + 2;
-                writeWord(g_ram[0..].ptr, @as(u16, selectfile_R16.*) *% 0x500);
-                CopySaveToWRAM();
+                FileSelect_LoadFile(selectfile_R16.*);
             }
         } else if (selectfile_R16.* == kCursorSettings) {
             settings_menu.openFromFileSelect();
@@ -604,6 +709,14 @@ pub export fn FileSelect_Main() callconv(.c) void { // 8ccebd
             sound_effect_1.* = 0x3c;
         }
     }
+}
+
+/// Starts the game on file `k`.
+fn FileSelect_LoadFile(k: usize) void {
+    music_control.* = 0xf1;
+    srm_var1().* = @as(u16, @intCast(k)) * 2 + 2;
+    writeWord(g_ram[0..].ptr, @as(u16, @intCast(k)) *% 0x500);
+    CopySaveToWRAM();
 }
 
 pub export fn Module02_CopyFile() callconv(.c) void { // 8cd053
@@ -1169,9 +1282,14 @@ pub export fn NameFile_DoTheNaming() callconv(.c) void { // 8cda4d
     writeWord(srm + 0x20e, 0xf000);
     writeWord(srm + kSrmOffs_DiedCounter, 0xffff);
     @memcpy((srm + 0x340)[0..60], &kSramInit_Normal);
+    // A randomized game was asked for: this file carries its seed.
+    if (rando_save.setUpNewFile(srm[0..0x500]))
+        std.debug.print("Randomizer: file {d} is seed {d}\n", .{ selectfile_R16.* + 1, rando_save.read(srm[0..0x500]).?.seed });
     Intro_FixCksum(srm);
     ZeldaWriteSram();
     ReturnToFileSelect();
+    // In a randomizer run, naming the seed's file starts it.
+    if (rando_save.session()) rando_save.auto_pick = true;
     irq_flag.* = 0xff;
     sound_effect_1.* = 0x2c;
 }

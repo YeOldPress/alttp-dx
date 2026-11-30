@@ -135,7 +135,12 @@ pub const kReceiveItem_Tab0 = [3]u8{
     5, 1, 4,
 };
 
-pub const kReceiveItemMsgs = [76]i16{
+/// Each receipt number's text, -1 for none. The five after the game's are
+/// the randomizer's (rando/receipt.zig): only its Master Sword says anything,
+/// the Tempered Sword's "Your sword is stronger!". The rest, up to the goal
+/// items at 0x6a to 0x6c (rando/goals.zig), say nothing, as z3randomizer's
+/// Triforce pieces don't.
+pub const kReceiveItemMsgs = [0x6d]i16{
     -1, 112, 119, 82, -1, 120, 120, 98,
     97, 102, 105, 83, 82, 86, -1, 100,
     99, 101, 81, 84, 103, 104, 107, 119,
@@ -145,7 +150,12 @@ pub const kReceiveItemMsgs = [76]i16{
     115, 106, 108, 96, -1, -1, -1, 89,
     132, 90, -1, -1, -1, -1, -1, 345,
     -1, -1, -1, -1, -1, -1, -1, -1,
-    -1, 219, 103, 124,
+    -1, 219, 103, 124, -1, -1, -1, -1,
+    119,
+    -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1,
 };
 
 pub const kReceiveItemMsgs2 = [2]i16{

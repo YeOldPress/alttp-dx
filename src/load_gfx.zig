@@ -13,6 +13,7 @@ const util = @import("util.zig");
 const main_mod = @import("main.zig");
 const features = @import("features.zig");
 const tables = @import("load_gfx_tables.zig");
+const rando_fx = @import("rando/functionality.zig");
 
 const MemBlk = util.MemBlk;
 const g_ram = &vars.g_ram;
@@ -154,7 +155,11 @@ inline fn kDialogueFont(idx: c_int) MemBlk {
 }
 
 fn GetCompSpritePtr(i: c_int) [*]const u8 {
-    return kSprGfx(i).ptr.?;
+    const blk = kSprGfx(i);
+    // While randomized, the world map's markers are z3randomizer's
+    // (rando/prizes.zig).
+    if (@import("rando/prizes.zig").spriteSheet(i, blk.ptr.?[0..blk.size])) |sheet| return sheet;
+    return blk.ptr.?;
 }
 
 // ---------------------------------------------------------------------------
@@ -325,7 +330,10 @@ pub export fn LoadItemGFXIntoWRAM4BPPBuffer() callconv(.c) void {
 pub export fn DecompressSwordGraphics() callconv(.c) void {
     _ = Decomp_spr(ram(0x14600), 0x5f);
     _ = Decomp_spr(ram(0x14000), 0x5e);
-    const src = ram(0x14000) + tables.kSwordTypeToGfxOffs[vars.link_sword_type.*];
+    // A swordless randomized file's sword is 0xff, as is the smiths' while
+    // they temper it: the C reads past the table, for graphics never shown.
+    const st = vars.link_sword_type.*;
+    const src = ram(0x14000) + tables.kSwordTypeToGfxOffs[if (st < tables.kSwordTypeToGfxOffs.len) st else 0];
     Expand3To4High(ram(0x9000 + 0), src, ram(0), 12);
     Expand3To4High(ram(0x9000 + 0x180), src + 0x180, ram(0), 12);
 }
@@ -462,8 +470,20 @@ pub export fn LoadTransAuxGFX_sprite() callconv(.c) void {
     Gfx_LoadSpritesInner(ram(0x7800));
 }
 
+/// The current sprite graphics set's four sheets: the game's, or with
+/// Murahdahla's sheet last in the castle's courtyard (rando/goals.zig), and
+/// enemy shuffle's sheets (rando/enemies.zig).
+fn spriteTileset() [4]u8 {
+    var p = @import("rando/enemies.zig").spriteTileset(
+        vars.sprite_graphics_index.*,
+        tables.kSpriteTilesets[vars.sprite_graphics_index.*],
+    );
+    if (@import("rando/goals.zig").spriteSheet3(vars.sprite_graphics_index.*)) |s| p[3] = s;
+    return p;
+}
+
 pub export fn Gfx_LoadSpritesInner(dst: [*]u8) callconv(.c) void {
-    const p = &tables.kSpriteTilesets[vars.sprite_graphics_index.*];
+    const p = spriteTileset();
 
     if (p[0] != 0) vars.sprite_gfx_subset_0.* = p[0];
     std.debug.assert(Decomp_spr(dst, vars.sprite_gfx_subset_0.*) == 0x600);
@@ -594,7 +614,7 @@ pub export fn AnimateMirrorWarp_DecompressNewTileSets() callconv(.c) void {
     vars.aux_bg_subset_2.* = if (at[2] != 0) at[2] else mt[5];
     vars.aux_bg_subset_3.* = if (at[3] != 0) at[3] else mt[6];
 
-    const p = &tables.kSpriteTilesets[vars.sprite_graphics_index.*];
+    const p = spriteTileset();
     if (p[0] != 0) vars.sprite_gfx_subset_0.* = p[0];
     if (p[1] != 0) vars.sprite_gfx_subset_1.* = p[1];
     if (p[2] != 0) vars.sprite_gfx_subset_2.* = p[2];
@@ -611,7 +631,10 @@ pub export fn Graphics_IncrementalVRAMUpload() callconv(.c) void {
 }
 
 pub export fn PrepTransAuxGfx() callconv(.c) void {
-    Do3To4High16Bit(ram(0x10000), ram(0x6000), 0x40);
+    if (rando_fx.bgGraphics(vars.aux_bg_subset_0.*)) |gfx|
+        @memcpy(ram(0x10000)[0..0x800], gfx)
+    else
+        Do3To4High16Bit(ram(0x10000), ram(0x6000), 0x40);
     if (vars.aux_tile_theme_index.* >= 32) {
         Do3To4High16Bit(ram(0x10800), ram(0x6600), 0x80);
         Do3To4Low16Bit(ram(0x11800), ram(0x7200), 0x40);
@@ -682,7 +705,7 @@ pub export fn LoadNewSpriteGFXSet() callconv(.c) void {
 pub export fn InitializeTilesets() callconv(.c) void {
     LoadCommonSprites();
 
-    const p = &tables.kSpriteTilesets[vars.sprite_graphics_index.*];
+    const p = spriteTileset();
     if (p[0] != 0) vars.sprite_gfx_subset_0.* = p[0];
     if (p[1] != 0) vars.sprite_gfx_subset_1.* = p[1];
     if (p[2] != 0) vars.sprite_gfx_subset_2.* = p[2];
@@ -880,6 +903,11 @@ pub export fn LoadSpriteGraphics(vram_ptr: [*]u16, gfx_pack: c_int, decomp_addr:
 
 pub export fn LoadBackgroundGraphics(vram_ptr: [*]u16, gfx_pack: c_int, slot: c_int, decomp_addr: [*]u8) callconv(.c) void {
     _ = Decomp_bg(decomp_addr, gfx_pack);
+    // Swordless, the Ice Palace's floor shows the Bombos pads' medallion.
+    if (rando_fx.bgGraphics(gfx_pack)) |gfx| {
+        for (0..0x400) |i| vram_ptr[i] = std.mem.readInt(u16, gfx[i * 2 ..][0..2], .little);
+        return;
+    }
     const high = if (vars.main_tile_theme_index.* >= 0x20)
         (slot == 7 or slot == 2 or slot == 3 or slot == 4)
     else
@@ -907,6 +935,8 @@ pub export fn LoadCommonSprites() callconv(.c) void {
 pub export fn Decomp_spr(dst: [*]u8, gfx_in: c_int) callconv(.c) c_int {
     var gfx = gfx_in;
     if (gfx < 12) gfx = 12; // ensure it wont decode bad sheets.
+    // Murahdahla's tiles are in a sheet of their own (rando/goals.zig).
+    if (@import("rando/goals.zig").spriteSheet(gfx)) |sheet| return Decompress(dst, sheet);
     const blk = kSprGfx(gfx);
     // If the size is not 0x600 then it's compressed
     if (gfx >= 103 or blk.size != 0x600)
@@ -916,6 +946,8 @@ pub export fn Decomp_spr(dst: [*]u8, gfx_in: c_int) callconv(.c) c_int {
 }
 
 pub export fn Decomp_bg(dst: [*]u8, gfx: c_int) callconv(.c) c_int {
+    // Inverted's castle hole has tiles of its own (rando/inverted.zig).
+    if (@import("rando/inverted.zig").bgSheet(gfx)) |sheet| return Decompress(dst, sheet);
     return Decompress(dst, kBgGfx(gfx).ptr.?);
 }
 
@@ -1053,7 +1085,11 @@ pub export fn PaletteFilter_SP5F() callconv(.c) void {
 }
 
 pub export fn KholdstareShell_PaletteFiltering() callconv(.c) void {
-    const t: c_int = if (features.enhanced_features0.* & features.kFeatures0_MiscBugFixes != 0) 0x50 else 0x40;
+    // The shell's tiles use palette row 5. A randomized file always fades
+    // that row, as z3randomizer's "Kholdstare Shell Fix" (hooks.asm) has it.
+    const fix = features.enhanced_features0.* & features.kFeatures0_MiscBugFixes != 0 or
+        @import("rando/game.zig").active();
+    const t: c_int = if (fix) 0x50 else 0x40;
     if (vars.subsubmodule_index.* == 0) {
         const ti: usize = @intCast(t);
         @memcpy(vars.main_palette_buffer[ti .. ti + 8], vars.aux_palette_buffer[ti .. ti + 8]);
@@ -2179,7 +2215,7 @@ pub export fn Palette_LoadForFileSelect_Armor(k: c_int, armor: u8, gloves: u8) c
 }
 
 pub export fn Palette_LoadForFileSelect_Sword(k: c_int, sword: u8) callconv(.c) void {
-    const src = kPalette_Sword() + @as(usize, if (sword != 0) sword - 1 else 0) * 3;
+    const src = kPalette_Sword() + @as(usize, if (sword != 0 and sword != 255) sword - 1 else 0) * 3;
     const base: usize = @intCast(k);
     var i: usize = 0;
     while (i != 3) : (i += 1) {

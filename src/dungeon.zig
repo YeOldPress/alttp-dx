@@ -18,6 +18,14 @@ const c = @import("dungeon_abi.zig");
 const overworld = @import("overworld.zig");
 const dungeon_wide = @import("dungeon_wide.zig");
 const particles = @import("particles.zig");
+const rando_game = @import("rando/game.zig");
+const rando_receipt = @import("rando/receipt.zig");
+const rando_prizes = @import("rando/prizes.zig");
+const rando_minigames = @import("rando/minigames.zig");
+const rando_chests = @import("rando/chests.zig");
+const rando_boss_arenas = @import("rando/boss_arenas.zig");
+const rando_dungeon_items = @import("rando/dungeon_items.zig");
+const rando_fx = @import("rando/functionality.zig");
 const Words = [*]align(1) u16;
 const Tiles = [*]align(1) const u16;
 const RoomBounds = v.RoomBounds;
@@ -647,16 +655,28 @@ pub export fn RoomBounds_SubB(r: *align(1) RoomBounds) void {
     r.named.b1 -%= 0x200;
 }
 pub export fn GetRoomDoorInfo(room: c_int) Tiles {
+    // Inverted opens two of Turtle Rock's bombable walls (rando/inverted.zig).
+    if (@import("rando/inverted.zig").roomDoors(@intCast(room), asset8(3) + asset16(5)[index(room)])) |d| return @ptrCast(d);
     return @ptrCast(asset8(3) + asset16(5)[index(room)]);
 }
 pub export fn GetRoomHeaderPtr(room: c_int) [*]const u8 {
-    return asset8(6) + asset16(7)[index(room)];
+    // Boss shuffle gives an arena its boss's sprite set (rando/boss_arenas.zig),
+    // and enemy shuffle every room the set its enemies need (rando/enemies.zig).
+    return @import("rando/enemies.zig").header(@intCast(room), asset8(6) + asset16(7)[index(room)]);
 }
 pub export fn GetDefaultRoomLayout(i: c_int) [*]const u8 {
     return asset8(46) + asset16(47)[index(i)];
 }
 pub export fn GetDungeonRoomLayout(i: c_int) [*]const u8 {
-    return asset8(3) + asset16(4)[index(i)];
+    // A randomized file has the fairies' rooms with the chests VT builds
+    // into them (rando/chests.zig).
+    if (rando_game.active()) {
+        if (rando_chests.roomLayout(@intCast(i))) |room| return room.ptr;
+    }
+    // Enemy shuffle takes the Mimic Cave's barrier out (rando/enemies.zig).
+    if (@import("rando/enemies.zig").roomLayout(@intCast(i), asset8(3) + asset16(4)[index(i)])) |room| return room;
+    // And with boss shuffle, an arena's shell comes or goes with its boss.
+    return rando_boss_arenas.roomLayout(@intCast(i), asset8(3) + asset16(4)[index(i)]);
 }
 pub export fn GetDungPalInfo(i: c_int) *const DungPalInfo {
     return &t.kDungPalinfos[index(i)];
@@ -1058,9 +1078,13 @@ pub export fn CrystalCutscene_Initialize() void {
     v.CGADSUB_copy.* = 0x33;
     low(v.palette_filter_countdown).* = 0;
     low(v.darkening_or_lightening_screen).* = 0;
-    c.Palette_AssertTranslucencySwap();
-    c.PaletteFilter_Crystal();
-    @memcpy(v.main_palette_buffer[112..][0..8], &[_]u16{ 0, 0x3821, 0x4463, 0x54a5, 0x5ce7, 0x6d29, 0x79ad, 0x7e10 });
+    // While randomized, no translucency, filter or maiden's colors: the
+    // maiden's never seen (z3randomizer branches over them at $1ECCEB).
+    if (!rando_game.active()) {
+        c.Palette_AssertTranslucencySwap();
+        c.PaletteFilter_Crystal();
+        @memcpy(v.main_palette_buffer[112..][0..8], &[_]u16{ 0, 0x3821, 0x4463, 0x54a5, 0x5ce7, 0x6d29, 0x79ad, 0x7e10 });
+    }
     v.flag_update_cgram_in_nmi.* +%= 1;
     CrystalCutscene_SpawnMaiden();
     c.CrystalCutscene_InitializePolyhedral();
@@ -1102,6 +1126,8 @@ pub export fn Mirror_SaveRoomData() void {
     SaveDungeonKeys();
 }
 pub export fn SaveDungeonKeys() void {
+    // Retro's keys go back on the one counter (rando/dungeon_items.zig).
+    if (rando_dungeon_items.saveKeys()) return;
     var i = u8w(v.cur_palace_index_x2.*);
     if (i == 0xff) return;
     if (i == 2) i = 0;
@@ -3282,7 +3308,10 @@ pub export fn PrepareDungeonExitFromBossFight() callconv(.c) void { // 80f945
         v.overworld_map_state.* = 0;
         v.CGADSUB_copy.* = 0x20;
     } else {
-        if (j >= 3) {
+        // A crystal's dungeon fades out after the maiden, a pendant's
+        // spotlights Link out: by the boss's room, or by the prize a
+        // randomized file put here (rando/prizes.zig).
+        if (rando_prizes.crystalExit(@as(u8, @truncate(v.cur_palace_index_x2.*)) >> 1, j >= 3)) {
             v.music_control.* = 0xf1;
             v.music_unk1.* = 0xf1;
             v.main_module_index.* = 22;
@@ -3425,6 +3454,8 @@ pub export fn Dungeon_LoadRoom() callconv(.c) void { // 81873a
     }
 
     v.dung_load_ptr_offs.* = 0x120;
+    // Swordless, the Ice Palace's Bombos pads (rando/functionality.zig).
+    if (rando_game.active()) rando_fx.afterRoomLoad();
 }
 
 pub export fn RoomDraw_DrawAllObjects(level_data: [*]const u8) callconv(.c) void { // 8188e4
@@ -4969,7 +5000,10 @@ pub export fn Dungeon_HandleRoomTags() callconv(.c) void { // 81c2fd
         // calling the tag routines cause they could also change the submodule,
         // causing items to spawn in incorrect locations cause link_x/y_coord gets
         // out of sync if you enter a staircase exactly when a room tag triggers.
-        if (features.enhanced_features0.* & features.kFeatures0_MiscBugFixes != 0 and v.submodule_index.* != 0)
+        // That's the jingle glitch, which z3randomizer fixes too (FixJingleGlitch)
+        // but leaves in for its glitched logics (rando/kept_glitches.zig).
+        if (features.enhanced_features0.* & features.kFeatures0_MiscBugFixes != 0 and v.submodule_index.* != 0 and
+            !@import("rando/kept_glitches.zig").jingleGlitch())
             return;
 
         v.g_ram[14] = 0;
@@ -5144,8 +5178,9 @@ pub export fn RoomTag_RoomTrigger_BlockDoor(k: c_int) callconv(.c) void { // 81c
 
 // Used for bosses
 pub export fn RoomTag_PrizeTriggerDoorDoor(k: c_int) callconv(.c) void { // 81c508
-    const tt: u8 = if (v.savegame_is_darkworld.* != 0) v.link_has_crystals.* else v.link_which_pendants.*;
-    if (tt & rtl.kDungeonCrystalPendantBit[@as(u8, @truncate(v.cur_palace_index_x2.*)) >> 1] != 0) {
+    // Whether the prize is taken: the pendants or the crystals, by the
+    // world, or by the prize a randomized file put here (rando/prizes.zig).
+    if (rando_prizes.taken(@as(u8, @truncate(v.cur_palace_index_x2.*)) >> 1, v.link_which_pendants.*, v.link_has_crystals.*, v.savegame_is_darkworld.* != 0)) {
         v.dung_flag_trapdoors_down.* = 0;
         v.dung_cur_door_pos.* = 0;
         v.door_animation_step_indicator.* = 0;
@@ -5275,13 +5310,15 @@ pub export fn Dung_TagRoutine_BlastWallStuff(k: c_int) callconv(.c) void { // 81
 
 // Used for bosses
 pub export fn RoomTag_GetHeartForPrize(k: c_int) callconv(.c) void { // 81c709
-    const kBossFinishedFallingItem = [13]u8{ 0, 0, 1, 2, 0, 6, 6, 6, 6, 6, 3, 6, 6 };
+    // The dungeon's prize and what falls for it (the game's
+    // kBossFinishedFallingItem) come from rando/prizes.zig, which follows a
+    // randomized file's placement.
     if (v.dung_savegame_state_bits.* & 0x8000 == 0)
         return;
-    const tt: u8 = if (v.savegame_is_darkworld.* != 0) v.link_has_crystals.* else v.link_which_pendants.*;
-    if (tt & rtl.kDungeonCrystalPendantBit[@as(u8, @truncate(v.cur_palace_index_x2.*)) >> 1] == 0) {
+    const palace: u8 = @as(u8, @truncate(v.cur_palace_index_x2.*)) >> 1;
+    if (!rando_prizes.taken(palace, v.link_which_pendants.*, v.link_has_crystals.*, v.savegame_is_darkworld.* != 0)) {
         v.byte_7E04C2.* = 128;
-        if (c.Ancilla_SpawnFallingPrize(kBossFinishedFallingItem[@as(u8, @truncate(v.cur_palace_index_x2.*)) >> 1]) < 0)
+        if (c.Ancilla_SpawnFallingPrize(rando_prizes.fallingItem(palace)) < 0)
             return; // Zelda bugfix. Price won't spawn if we're out of ancillas
     }
     v.dung_hdr_tag[index(k)] = 0;
@@ -6433,7 +6470,8 @@ pub export fn ManipBlock_Something(pt: *Point16U) callconv(.c) void { // 81db41
 pub export fn RevealPotItem(pos6: u16, pos4: u16) callconv(.c) void { // 81e6b2
     low(v.dung_secrets_unk1).* = 0;
 
-    const kDungeonSecrets = asset8(50);
+    // Pot shuffle's pots (rando/enemies.zig).
+    const kDungeonSecrets = @import("rando/enemies.zig").dungeonSecrets(asset8(50));
     var src_ptr: [*]const u8 = kDungeonSecrets + readWord(kDungeonSecrets + index(@as(c_int, v.dungeon_room_index.*) * 2));
 
     var idx: c_int = 0;
@@ -6583,7 +6621,7 @@ pub export fn OpenChestForItem(tile: u8, chest_position: *c_int) callconv(.c) u8
         } else {
             var chest_data: [*]const u8 = asset8(8);
             var i: c_int = 0;
-            while (i < @as(c_int, @intCast(main.g_asset_sizes[8]))) : ({
+            const in_table = while (i < @as(c_int, @intCast(main.g_asset_sizes[8]))) : ({
                 i += 3;
                 chest_data += 3;
             }) {
@@ -6591,32 +6629,38 @@ pub export fn OpenChestForItem(tile: u8, chest_position: *c_int) callconv(.c) u8
                 if ((chest_room & 0x7fff) == v.dungeon_room_index.* and blk: {
                     chest_idx -= 1;
                     break :blk chest_idx < 0;
-                }) {
-                    data = chest_data[2];
-                    if ((chest_room & 0x8000) != 0) {
-                        if (!((v.link_bigkey.* & rtl.kUpperBitmasks[index(v.cur_palace_index_x2.* >> 1)]) != 0)) {
-                            v.dialogue_message_index.* = 0x7a;
-                            c.Main_ShowTextMessage();
-                            return 0xff;
-                        }
-                        v.dung_savegame_state_bits.* |= kChestOpenMasks[index(chest_idx_org)];
-                        OpenBigChest(loc, chest_position);
-                        return data;
-                    } else {
-                        v.dung_savegame_state_bits.* |= kChestOpenMasks[index(chest_idx_org)];
-                        ptr = SrcPtr(0x14A4);
-                        pos = loc >> 1;
+                }) break true;
+            } else false;
+            // The walk above stops at the room's chest_idx_org'th table
+            // entry, the same count rando/chests.zig numbers a room's chests
+            // by. A randomized file's fairy chests aren't in the table at all
+            // (rando/chests.zig says why): they're small chests it fills.
+            const rando_item = if (rando_game.active()) rando_game.chestItem(v.dungeon_room_index.*, @intCast(chest_idx_org)) else null;
+            if (in_table) {
+                data = chest_data[2];
+            } else if (rando_item != null) {
+                chest_room = v.dungeon_room_index.*;
+            } else return 0xff;
+            if (rando_item) |it| data = rando_receipt.byteFor(it);
 
-                        v.overworld_tileattr[index(pos) + 0] = ptr[0];
-                        v.overworld_tileattr[index(pos) + 64] = ptr[1];
-                        v.overworld_tileattr[index(pos) + 1] = ptr[2];
-                        v.overworld_tileattr[index(pos) + 65] = ptr[3];
-
-                        break :afterStoreCrap;
-                    }
+            if ((chest_room & 0x8000) != 0) {
+                if (!((v.link_bigkey.* & rtl.kUpperBitmasks[index(v.cur_palace_index_x2.* >> 1)]) != 0)) {
+                    v.dialogue_message_index.* = 0x7a;
+                    c.Main_ShowTextMessage();
+                    return 0xff;
                 }
+                v.dung_savegame_state_bits.* |= kChestOpenMasks[index(chest_idx_org)];
+                OpenBigChest(loc, chest_position);
+                return data;
             }
-            return 0xff;
+            v.dung_savegame_state_bits.* |= kChestOpenMasks[index(chest_idx_org)];
+            ptr = SrcPtr(0x14A4);
+            pos = loc >> 1;
+
+            v.overworld_tileattr[index(pos) + 0] = ptr[0];
+            v.overworld_tileattr[index(pos) + 64] = ptr[1];
+            v.overworld_tileattr[index(pos) + 1] = ptr[2];
+            v.overworld_tileattr[index(pos) + 65] = ptr[3];
         }
     }
     // afterStoreCrap:
@@ -6739,6 +6783,7 @@ pub export fn OpenMiniGameChest(chest_position: *c_int) callconv(.c) u8 { // 81e
     v.vram_upload_offset.* +%= 24;
 
     var rv: u8 = undefined;
+    var chest_game_prize = false;
 
     const r16: u16 = v.some_menu_ctr.*;
 
@@ -6751,6 +6796,17 @@ pub export fn OpenMiniGameChest(chest_position: *c_int) callconv(.c) u8 { // 81e
         rv = t.kDungeon_RupeeChestMinigamePrizes[index(0x10 + (tv & 0xf))];
     } else {
         tv &= 7;
+        // A randomized file's Chest Game gives its placed item in the heart
+        // piece's place, on a game's last chest (rando/minigames.zig): a roll
+        // of the prize otherwise is rolled again, and again is rupees.
+        if (rando_game.active()) {
+            if (rando_minigames.chestGamePrizeDue(v.minigame_credits.*, v.dung_savegame_state_bits.* & 0x4000 != 0)) {
+                tv = rando_minigames.kChestGamePrize;
+            } else if (tv == 7) {
+                tv = c.GetRandomNumber() & 7;
+                if (tv == 7) tv = 0;
+            }
+        }
         if (tv >= 2 and tv == @as(c_int, r16)) {
             tv = (tv + 1) & 7;
         }
@@ -6761,11 +6817,19 @@ pub export fn OpenMiniGameChest(chest_position: *c_int) callconv(.c) u8 { // 81e
                 v.dung_savegame_state_bits.* |= 0x4000;
             }
         }
-        rv = t.kDungeon_MinigameChestPrizes1[index(tv)];
+        // Under the rupee bow, its arrows are rupees (rando/retro.zig).
+        rv = @import("rando/retro.zig").arrowDrop(.chest_game, index(tv), t.kDungeon_MinigameChestPrizes1[index(tv)]);
+        if (tv == 7) {
+            if (rando_game.giveAt(.chest_game)) |j| {
+                rv = j;
+                chest_game_prize = true;
+            }
+        }
     }
     v.some_menu_ctr.* = u8w(tv);
     v.nmi_load_bg_from_vram.* = 1;
-    v.sound_effect_2.* = 14;
+    // z3randomizer plays the secret's sound for the prize.
+    v.sound_effect_2.* = if (chest_game_prize) 0x1b else 14;
     return rv;
 }
 
@@ -7351,7 +7415,7 @@ pub export fn Module_PreDungeon() callconv(.c) void { // 82821e
 
     c.Dungeon_LoadEntrance();
     const d: u8 = @truncate(v.cur_palace_index_x2.*);
-    v.link_num_keys.* = if (d != 0xff) v.link_keys_earned_per_dungeon[index(if (d == 2) @as(u8, 0) else d >> 1)] else 0xff;
+    v.link_num_keys.* = rando_dungeon_items.keysOnEntry(if (d != 0xff) v.link_keys_earned_per_dungeon[index(if (d == 2) @as(u8, 0) else d >> 1)] else 0xff);
     c.Hud_Rebuild();
     v.dung_num_lit_torches.* = 0;
     v.hdr_dungeon_dark_with_lantern.* = 0;
@@ -7540,7 +7604,10 @@ pub export fn Dungeon_HandleEdgeTransitionMovement(dir: c_int) callconv(.c) void
 }
 
 pub export fn Module07_00_PlayerControl() callconv(.c) void { // 8288de
-    if (!(v.flag_custom_spell_anim_active.* | v.flag_is_link_immobilized.* | v.flag_block_link_menu.* != 0)) {
+    // Randomized: past a boss's lock on the menu once his heart container's
+    // taken (rando/bugfixes.zig, z3randomizer's PermitSQFromBosses).
+    const menu_lock: u8 = if (@import("rando/bugfixes.zig").menuAfterBoss()) 0 else v.flag_block_link_menu.*;
+    if (!(v.flag_custom_spell_anim_active.* | v.flag_is_link_immobilized.* | menu_lock != 0)) {
         if (v.filtered_joypad_H.* & 0x10 != 0) { // start
             v.overworld_map_state.* = 0;
             v.submodule_index.* = 1;
@@ -7727,7 +7794,7 @@ pub export fn Dungeon_ResetTorchBackgroundAndPlayer() callconv(.c) void { // 828
 
 pub export fn Dungeon_ResetTorchBackgroundAndPlayerInner() callconv(.c) void { // 828b0c
     _ = c.Ancilla_TerminateSelectInteractives(0);
-    if (v.link_is_running.* != 0 and !(features.enhanced_features0.* & features.kFeatures0_TurnWhileDashing != 0)) {
+    if (v.link_is_running.* != 0 and !features.turnWhileDashing()) {
         v.link_auxiliary_state.* = 0;
         v.link_incapacitated_timer.* = 0;
         v.link_actual_vel_z.* = 0xff;
@@ -7876,7 +7943,9 @@ pub export fn Module07_06_FatInterRoomStairs() callconv(.c) void { // 828c14
 }
 
 pub export fn Module07_0E_01_HandleMusicAndResetProps() callconv(.c) void { // 828c78
-    if ((v.dungeon_room_index.* == 7 or v.dungeon_room_index.* == 23 and !c.ZeldaIsPlayingMusicTrack(17)) and !(v.link_which_pendants.* & 1 != 0))
+    // Tower of Hera's boss music, until its prize (palace index 10) is taken;
+    // its own music being the prize's while randomized (rando/prizes.zig).
+    if ((v.dungeon_room_index.* == 7 or v.dungeon_room_index.* == 23 and !c.ZeldaIsPlayingMusicTrack(rando_prizes.heraMusic())) and !rando_prizes.taken(10, v.link_which_pendants.*, v.link_has_crystals.*, false))
         v.music_control.* = 0xf1;
     v.staircase_var1.* = if (v.which_staircase_index.* & 4 != 0) 106 else 88;
     v.overworld_map_state.* = 0;
@@ -8324,11 +8393,12 @@ pub export fn Dungeon_SetBossMusicUnorthodox() callconv(.c) void { // 829165
     if (v.dungeon_room_index.* != 16) {
         x = 0x15;
         if (v.dungeon_room_index.* != 7) {
-            x = 0x11;
-            if (v.dungeon_room_index.* != 23 or c.ZeldaIsPlayingMusicTrack(17))
+            // The tower's own music, the prize's while randomized.
+            x = rando_prizes.heraMusic();
+            if (v.dungeon_room_index.* != 23 or c.ZeldaIsPlayingMusicTrack(x))
                 return;
         }
-        if (v.music_unk1.* != 0xf1 and (v.link_which_pendants.* & 1) != 0)
+        if (v.music_unk1.* != 0xf1 and rando_prizes.taken(10, v.link_which_pendants.*, v.link_has_crystals.*, false))
             return;
     }
     v.music_control.* = x;
@@ -8700,7 +8770,9 @@ pub export fn Module07_18_RescuedMaiden() callconv(.c) void { // 82980a
             v.TS_copy.* = 1;
             v.flag_is_link_immobilized.* = 2;
             const j = FindInWordArray_p6(&t.kBossRooms, v.dungeon_room_index.*, t.kBossRooms.len) - 4;
-            var dst: usize = kCrystal_Tab0[index(j)] >> 1;
+            // A randomized file's crystal can be in a Light World boss's
+            // room, which the table hasn't got.
+            var dst: usize = if (j >= 0) kCrystal_Tab0[index(j)] >> 1 else rando_prizes.crystalBackdrop(v.link_x_coord.*, v.link_y_coord.*);
             var tt: u16 = 0;
             for (0..4) |_| {
                 for (0..8) |i| {
@@ -8834,7 +8906,7 @@ pub export fn Module11_02_LoadEntrance() callconv(.c) void { // 829b1c
     Dungeon_LoadEntrance();
 
     const dung = low(v.cur_palace_index_x2).*;
-    v.link_num_keys.* = if (dung != 255) v.link_keys_earned_per_dungeon[index(@as(u8, if (dung == 2) 0 else dung) >> 1)] else 255;
+    v.link_num_keys.* = rando_dungeon_items.keysOnEntry(if (dung != 255) v.link_keys_earned_per_dungeon[index(@as(u8, if (dung == 2) 0 else dung) >> 1)] else 255);
     c.Hud_Rebuild();
     v.link_this_controls_sprite_oam.* = 4;
     v.player_near_pit_state.* = 3;
@@ -8998,6 +9070,9 @@ pub export fn Dungeon_LoadEntrance() callconv(.c) void { // 82d8b3
         if (i == 0 and v.sram_progress_indicator.* == 0)
             v.queued_music_control.* = 0xff;
         v.death_var4.* = 0;
+        // Inverted's Dark Chapel is a cave: where its door comes out
+        // (rando/inverted.zig).
+        @import("rando/inverted.zig").cacheStartingCaveExit(@truncate(i));
     } else {
         const i = index(v.which_entrance.*);
         v.dungeon_room_index.* = asset16_p6(11)[i];
@@ -9096,6 +9171,9 @@ fn previewShiftToRoom(r: u16) void {
     v.room_bounds_x.named.b0 +%= dx;
     v.room_bounds_x.named.a1 +%= dx;
     v.room_bounds_x.named.b1 +%= dx;
+    // Where Link was a frame ago, for sprites that push him back to it.
+    v.link_x_coord_prev.* = v.link_x_coord.*;
+    v.link_y_coord_prev.* = v.link_y_coord.*;
 }
 
 pub export fn PushBlock_Slide(j: u8) callconv(.c) void { // 87edb5

@@ -4,9 +4,18 @@
 const std = @import("std");
 const vars = @import("variables.zig");
 const rtl = @import("zelda_rtl.zig");
+const rando_prizes = @import("rando/prizes.zig");
 const rtl_types = @import("zelda_rtl_types.zig");
 const features = @import("features.zig");
 const preview_boot = @import("preview_boot.zig");
+const rando_save = @import("rando/save.zig");
+const rando_texts = @import("rando/texts.zig");
+const rando_goals = @import("rando/goals.zig");
+const rando_dungeon_items = @import("rando/dungeon_items.zig");
+const rando_fx = @import("rando/functionality.zig");
+const rando_game = @import("rando/game.zig");
+const rando_script = @import("rando/script.zig");
+const rando_font = @import("rando/alttpr_font.zig");
 const main_mod = @import("main.zig");
 const util = @import("util.zig");
 const tables = @import("messaging_tables.zig");
@@ -440,8 +449,17 @@ pub export fn Module0E_05_DesertPrayer() callconv(.c) void {
     }
 }
 
+/// A potion's fill, a frame of it: the randomizer's part fills in hard item
+/// functionality (rando/functionality.zig), the game's own otherwise.
+fn potionHealth() bool {
+    return rando_fx.potionHealth() orelse hud.Hud_RefillHealth();
+}
+fn potionMagic() bool {
+    return rando_fx.potionMagic() orelse hud.Hud_RefillMagicPower();
+}
+
 pub export fn Module0E_04_RedPotion() callconv(.c) void {
-    if (hud.Hud_RefillHealth()) {
+    if (potionHealth()) {
         vars.button_mask_b_y.* &= ~@as(u8, 0x40);
         vars.flag_update_hud_in_nmi.* +%= 1;
         vars.submodule_index.* = 0;
@@ -450,7 +468,7 @@ pub export fn Module0E_04_RedPotion() callconv(.c) void {
 }
 
 pub export fn Module0E_08_GreenPotion() callconv(.c) void {
-    if (hud.Hud_RefillMagicPower()) {
+    if (potionMagic()) {
         vars.button_mask_b_y.* &= ~@as(u8, 0x40);
         vars.flag_update_hud_in_nmi.* +%= 1;
         vars.submodule_index.* = 0;
@@ -459,9 +477,9 @@ pub export fn Module0E_08_GreenPotion() callconv(.c) void {
 }
 
 pub export fn Module0E_09_BluePotion() callconv(.c) void {
-    if (hud.Hud_RefillHealth())
+    if (potionHealth())
         vars.submodule_index.* = 8;
-    if (hud.Hud_RefillMagicPower())
+    if (potionMagic())
         vars.submodule_index.* = 4;
 }
 
@@ -501,6 +519,21 @@ pub export fn Module1B_SpawnSelect() callconv(.c) void {
     vars.nmi_load_bg_from_vram.* = 0;
     load_gfx.EnableForceBlank();
     load_gfx.EraseTileMaps_normal();
+    // Inverted's Dark Death Mountain starts outside the old man's cave, as
+    // leaving it would (rando/inverted.zig).
+    if (@import("rando/inverted.zig").startOutside(vars.choice_in_multiselect_box.*)) |room| {
+        hud.Hud_SearchForEquippedItem();
+        hud.Hud_Rebuild();
+        hud.Hud_UpdateEquippedItem();
+        vars.player_is_indoors.* = 0;
+        vars.death_var5.* = 0;
+        vars.death_var4.* = 0;
+        vars.dungeon_room_index.* = room;
+        vars.main_module_index.* = 8;
+        vars.submodule_index.* = 0;
+        vars.subsubmodule_index.* = 0;
+        return;
+    }
     const bak = vars.which_starting_point.*;
     vars.which_starting_point.* = tables.kLocationMenuStartPos[vars.choice_in_multiselect_box.*];
     vars.subsubmodule_index.* = 0;
@@ -912,7 +945,16 @@ pub export fn Death_Func15(count_as_death: bool) callconv(.c) void {
     if (vars.player_is_indoors.* != 0)
         Dungeon_FlagRoomData_Quadrants();
     AdjustLinkBunnyStatus();
-    if (vars.sram_progress_indicator.* < 3) {
+    if (@import("rando/inverted.zig").on()) {
+        // Inverted: home is the Dark World (rando/inverted.zig).
+        if (@import("rando/inverted.zig").setWorldAfterDeath() and vars.link_item_moon_pearl.* == 0)
+            ForceNonbunnyStatus();
+    } else if (@import("rando/bugfixes.zig").setWorldAfterDeath()) |home| {
+        // Randomized: z3randomizer's world fix as alttpr.com's ROM sets it
+        // up (rando/bugfixes.zig).
+        if (home and vars.link_item_moon_pearl.* == 0)
+            ForceNonbunnyStatus();
+    } else if (vars.sram_progress_indicator.* < 3) {
         vars.savegame_is_darkworld.* = 0;
         if (vars.link_item_moon_pearl.* == 0)
             ForceNonbunnyStatus();
@@ -928,7 +970,7 @@ pub export fn Death_Func15(count_as_death: bool) callconv(.c) void {
     vars.link_health_current.* = kHealthAfterDeath[vars.link_health_capacity.* >> 3];
     vars.death_var4.* = vars.link_health_current.*;
     const i = loPtr(vars.cur_palace_index_x2).*;
-    if (i != 0xff)
+    if (i != 0xff and !rando_dungeon_items.saveKeys())
         vars.link_keys_earned_per_dungeon[(if (i == 2) @as(u8, 0) else i) >> 1] = vars.link_num_keys.*;
     Sprite_ResetAll();
     if (vars.death_var2.* == 0xffff and
@@ -948,7 +990,9 @@ pub export fn Death_Func15(count_as_death: bool) callconv(.c) void {
             vars.player_is_indoors.* = 0;
             outdoors = true;
         }
-        if (outdoors and vars.savegame_is_darkworld.* != 0)
+        // Where Agahnim's Tower's top comes out (the castle's ledge for the
+        // Light World in Inverted, rando/inverted.zig).
+        if (outdoors and @import("rando/inverted.zig").startsOnLedge(vars.savegame_is_darkworld.* != 0))
             vars.dungeon_room_index.* = 32;
 
         if (vars.sram_progress_indicator.* != 0) {
@@ -1135,6 +1179,8 @@ pub export fn FluteMenu_LoadSelectedScreen() callconv(.c) void {
     vars.save_ow_event_info[0x7b] &= ~@as(u8, 0x20);
     vars.save_dung_info[267] &= ~@as(u16, 0x80);
     vars.save_dung_info[40] &= ~@as(u16, 0x100);
+    // Randomized: Swamp Palace's water too (rando/bugfixes.zig).
+    @import("rando/bugfixes.zig").swampWaterReset();
 
     // This is kFeatures0_CancelBirdTravel
     if (vars.some_menu_ctr.* & 0x40 == 0)
@@ -1423,7 +1469,8 @@ fn worldMapDrawMarker(
 
     vars.link_x_coord_spexit.* = xs[k];
     vars.link_y_coord_spexit.* = ys[k];
-    const t: u8 = @truncate(tabs[k] >> 8);
+    const word = tabs[k];
+    const t: u8 = @truncate(word >> 8);
     if (t != 0) {
         if (t != 100 and vars.frame_counter.* & 0x10 != 0) return;
         vars.link_x_coord_spexit.* -%= 4;
@@ -1431,13 +1478,37 @@ fn worldMapDrawMarker(
     }
     var pt: Point16U = undefined;
     if (WorldMap_CalculateOamCoordinates(&pt)) {
-        var info = tabs[k];
+        var info = word;
         var ext: u8 = 2;
         if (info >> 8 == 0) {
             info = @as(u16, tables.kOwMap_tab2[vars.frame_counter.* >> 3 & 3]) << 8 | 0x32;
             ext = 0;
         }
         WorldMap_AddSprite(spr, ext, @truncate(info), @truncate(info >> 8), pt.x, pt.y);
+    }
+}
+
+/// While randomized, the world map's prize markers, as z3randomizer draws
+/// them in place of the game's (overworldmap.asm's DrawPrizesOverride,
+/// rando/prizes.zig's marker): each of the map's dungeons in the color of
+/// its prize, a pendant blinking and a crystal blinking with its number
+/// (WorldMap_HandleSpriteBlink with CrystalNumberTable).
+fn worldMapDrawPrizes(dark: bool) void {
+    for (0..7) |idx| {
+        const m = rando_prizes.marker(dark, idx, vars.link_which_pendants.*, vars.link_has_crystals.*) orelse continue;
+        const ch: u8 = @truncate(m.word >> 8);
+        if (ch != 0x64 and vars.frame_counter.* & 0x10 != 0) continue;
+        // WorldMapIcon_AdjustCoordinate.
+        vars.link_x_coord_spexit.* = m.x -% 4;
+        vars.link_y_coord_spexit.* = m.y -% 4;
+        var pt: Point16U = undefined;
+        if (!WorldMap_CalculateOamCoordinates(&pt)) continue;
+        const spr: c_int = @intCast(14 - idx);
+        if (vars.frame_counter.* & 0x10 == 0 and ch == 0x64) {
+            worldMapPutSprite(spr, 0, 0x32, m.number, pt.x, pt.y);
+        } else {
+            worldMapPutSprite(spr, 2, @truncate(m.word), ch, pt.x -% 4, pt.y -% 4);
+        }
     }
 }
 
@@ -1452,7 +1523,8 @@ pub export fn WorldMap_HandleSprites() callconv(.c) void {
 
     out: {
         const j: usize = 15;
-        if (loPtr(vars.overworld_screen_index).* < 0x40 and
+        // The mirror's portal, on the map of Link's home world (rando/inverted.zig).
+        if (@import("rando/inverted.zig").homeWorld(loPtr(vars.overworld_screen_index).* >= 0x40) and
             (vars.bird_travel_x_lo[j] | vars.bird_travel_x_hi[j] |
                 vars.bird_travel_y_lo[j] | vars.bird_travel_y_hi[j]) != 0)
         {
@@ -1464,11 +1536,17 @@ pub export fn WorldMap_HandleSprites() callconv(.c) void {
                 WorldMap_AddSprite(15, 2, tables.kOverworldMap_Table4[vars.frame_counter.* >> 1 & 3], 0x6a, pt.x, pt.y);
         }
 
-        if (vars.save_ow_event_info[0x5b] & 0x20 != 0 or
-            (((@intFromBool(vars.savegame_map_icons_indicator.* >= 6) ^ vars.is_in_dark_world.*) & 1) != 0))
+        // While randomized, the stage is the world's (rando/prizes.zig's
+        // mapIconStage), and the markers stay once the pyramid's open
+        // (z3randomizer NOPs the check out at $0AC012).
+        const k: usize = rando_prizes.mapIconStage(vars.savegame_map_icons_indicator.*, vars.savegame_is_darkworld.* & 0x40 != 0);
+        const own_world = ((@intFromBool(k >= 6) ^ vars.is_in_dark_world.*) & 1) == 0;
+        if (rando_game.active()) {
+            if (own_world) worldMapDrawPrizes(k >= 6);
             break :out;
-
-        const k: usize = vars.savegame_map_icons_indicator.*;
+        }
+        if (vars.save_ow_event_info[0x5b] & 0x20 != 0 or !own_world)
+            break :out;
 
         worldMapDrawMarker(k, 0, 14, true, &tables.kOwMapCrystal0_x, &tables.kOwMapCrystal0_y, &tables.kOwMapCrystal0_tab);
         worldMapDrawMarker(k, 1, 13, true, &tables.kOwMapCrystal1_x, &tables.kOwMapCrystal1_y, &tables.kOwMapCrystal1_tab);
@@ -1531,6 +1609,15 @@ fn WorldMap_CalculateOamCoordinates(pt: *Point16U) bool {
         pt.y = @as(u16, yval) + 16;
         return true;
     }
+}
+
+/// One world map sprite at screen `x`, `y`, as WorldMap_AddSprite puts it
+/// once it's settled what to draw.
+fn worldMapPutSprite(spr: c_int, big_in: u8, flags: u8, ch: u8, x: u16, y: u16) void {
+    var big = big_in;
+    if (features.enhanced_features0.* & features.kFeatures0_ExtendScreen64 != 0)
+        big |= @as(u8, @truncate(x >> 8)) & 1;
+    SetOamPlain(oam_buf + @as(usize, @intCast(spr)), @truncate(x), @truncate(y), ch, flags, big);
 }
 
 fn WorldMap_AddSprite(spr: c_int, big_in: u8, flags_in: u8, ch_in: u8, x_in: u16, y_in: u16) void {
@@ -2216,6 +2303,19 @@ pub export fn Death_InitializeGameOverLetters() callconv(.c) void {
     vars.hookshot_effect_index.* = 6;
 }
 
+/// Every file that's loaded switches the randomizer on with its seed, or off
+/// when it isn't a randomized file, so one file's seed never carries over to
+/// another. A made-up file for a picture keeps whatever --render asked for.
+fn syncRandomizerWithFile(block: []const u8) void {
+    if (preview_boot.active()) return;
+    switch (rando_save.syncWithFile(block)) {
+        .ordinary, .same_seed => {},
+        .stopped => std.debug.print("Randomizer: off, for an ordinary file\n", .{}),
+        .started => std.debug.print("Randomizer: playing seed {d}\n", .{rando_save.read(block).?.seed}),
+        .unplayable => std.debug.print("Randomizer: this file's seed can't be played here (made by another version?); it plays as the ordinary game\n", .{}),
+    }
+}
+
 pub export fn CopySaveToWRAM() callconv(.c) void {
     const k: usize = 0xf;
     vars.bird_travel_x_hi[k] = 0;
@@ -2227,6 +2327,9 @@ pub export fn CopySaveToWRAM() callconv(.c) void {
     const off = std.mem.readInt(u16, g_ram[0..2], .little);
     const dst: [*]u8 = @ptrCast(vars.save_dung_info);
     @memcpy(dst[0..0x500], (g_zenv.sram.? + off)[0..0x500]);
+    syncRandomizerWithFile(dst[0..0x500]);
+    // Inverted's tables and an entrance shuffle's (rando/er/engine.zig).
+    @import("rando/er/engine.zig").syncTables();
 
     vars.bg_tile_animation_countdown.* = 7;
     vars.word_7EC013.* = 7;
@@ -2293,6 +2396,43 @@ pub export fn Text_InitVwfState() callconv(.c) void {
     vars.vwf_line_ptr.* = 0;
 }
 
+/// Whether the game's text is the US one from the ROM it runs (the first
+/// language in the assets, with the original command encoding): the one
+/// rando/texts.zig can write lines in.
+pub fn textIsUs() bool {
+    return g_zenv.dialogue_flags == 0;
+}
+
+/// The dialogue, font and encoding of one language (ZeldaSetLanguage's).
+const LanguageEnv = struct { blk: MemBlk, font: MemBlk, flags: u8 };
+
+/// The language being played, while a randomizer message is shown in the
+/// US one (Text_LoadCharacterBuffer); null otherwise.
+var g_played_language: ?LanguageEnv = null;
+
+fn currentLanguage() LanguageEnv {
+    return .{ .blk = g_zenv.dialogue_blk, .font = g_zenv.dialogue_font_blk, .flags = g_zenv.dialogue_flags };
+}
+
+fn setLanguage(l: LanguageEnv) void {
+    g_zenv.dialogue_blk = l.blk;
+    g_zenv.dialogue_font_blk = l.font;
+    g_zenv.dialogue_flags = l.flags;
+}
+
+/// The US text, the first of the assets' languages (ZeldaSetLanguage's
+/// default).
+fn useUsLanguage() void {
+    setLanguage(.{ .blk = main_mod.FindInAssetArray(94, 0), .font = main_mod.FindInAssetArray(95, 0), .flags = 0 });
+}
+
+/// Back to the language played, once a message shown in the US text is
+/// done.
+fn restoreLanguage() void {
+    if (g_played_language) |l| setLanguage(l);
+    g_played_language = null;
+}
+
 /// Not declared in messaging.h, but non-static in the C.
 pub export fn Text_DecodeCmd(a_in: u8, src: [*]const u8) callconv(.c) u32 {
     var a = a_in;
@@ -2328,13 +2468,96 @@ pub export fn Text_DecodeCmd(a_in: u8, src: [*]const u8) callconv(.c) u32 {
     }
 }
 
+/// While randomized, message `idx` as the randomizer has it, in the US
+/// text (laid out with the font's `widths`), or null for the game's own.
+/// From save version 2 on that's alttpr.com's script (rando/script.zig),
+/// with the port's own lines over it: a dungeon item's text naming its
+/// dungeon (rando/dungeon_items.zig), the goal's (script.goalMessage, as
+/// goals.zig's checks have it), entrance shuffle's hints, and King Zora's
+/// and the merchant's sale (rando/texts.zig). Version 1's files keep the
+/// game's script with the port's lines, as they always had.
+fn randoMessage(idx: u16, w: []const u8) ?[]const u8 {
+    if (rando_script.on())
+        return rando_dungeon_items.build(idx, w) orelse rando_script.goalMessage(idx) orelse
+            rando_texts.build(idx, w) orelse rando_script.message(idx);
+    return rando_goals.text(idx, w) orelse rando_dungeon_items.build(idx, w) orelse rando_texts.build(idx, w);
+}
+
+/// alttpr.com's font (rando/alttpr_font.zig), built over the US one.
+fn alttprFont() MemBlk {
+    const us = main_mod.FindInAssetArray(95, 0);
+    const glyphs = util.FindIndexInMemblk(us, 0);
+    const widths = util.FindIndexInMemblk(us, 1);
+    return rando_font.font(glyphs.ptr.?[0..glyphs.size], widths.ptr.?[0..widths.size]);
+}
+
+/// The font a randomizer message `idx` is laid out for and drawn in:
+/// alttpr.com's while its script is spoken (but for King Zora's and the
+/// merchant's sale, the port's own lines), else the US one.
+fn randoFont(idx: u16) MemBlk {
+    if (rando_script.inAlttprFont(idx)) return alttprFont();
+    return main_mod.FindInAssetArray(95, 0);
+}
+
+fn fontWidths(font: MemBlk) []const u8 {
+    const widths = util.FindIndexInMemblk(font, 1);
+    return widths.ptr.?[0..widths.size];
+}
+
+/// Whether message `idx` isn't shown at all, while alttpr.com's script is
+/// spoken: z3randomizer's Text Removal, for a message that's {NOTEXT}. The
+/// game carries on at once, as if the box had opened and shut on its first
+/// answer (sprite.zig's and misc.zig's ways to show a message ask this).
+pub fn randoSkipsMessage(idx: u16) bool {
+    if (!rando_script.on()) return false;
+    // A dungeon item's notice is shown (and asking would use it up).
+    if (rando_dungeon_items.armedFor(idx)) return false;
+    const msg = randoMessage(idx, fontWidths(randoFont(idx))) orelse return false;
+    return rando_script.isNoText(msg);
+}
+
 /// Perform initial parsing of the string, expanding words, processing some commands, etc.
 pub export fn Text_LoadCharacterBuffer() callconv(.c) void {
+    // Each message starts in the language played, whatever the last one
+    // was shown in.
+    restoreLanguage();
+    // While randomized, a line that names the item the game gives there is
+    // written again around the item given instead (rando/texts.zig), and a
+    // dungeon item's names its dungeon (rando/dungeon_items.zig), and the
+    // goal's signs and Ganon say what it wants (rando/goals.zig). They're
+    // written in the US text, alttpr.com's only language, so in another
+    // language the message is shown in the US text and font, as it is
+    // there, rather than the game's line or an empty box. While alttpr.com's
+    // script is spoken, it's drawn in alttpr.com's font, laid out for it.
+    var rando_msg: ?[]const u8 = null;
+    // Where each line's first letter goes: z3randomizer's renderer starts a
+    // line a cell further in than the US one does, the game at its edge.
+    var indent: u8 = 0;
+    if (rando_game.active()) {
+        const played: LanguageEnv = .{ .blk = g_zenv.dialogue_blk, .font = g_zenv.dialogue_font_blk, .flags = g_zenv.dialogue_flags };
+        if (!textIsUs()) useUsLanguage();
+        const font = randoFont(vars.dialogue_message_index.*);
+        rando_msg = randoMessage(vars.dialogue_message_index.*, fontWidths(font));
+        if (rando_msg != null) {
+            g_zenv.dialogue_font_blk = font;
+            if (font.ptr == alttprFont().ptr) indent = 8;
+        }
+        if (rando_msg != null and !std.meta.eql(played, currentLanguage())) {
+            g_played_language = played;
+        } else setLanguage(played);
+    }
+    for (tables.kVWF_RenderCharacter_linePositions) |p| vars.vwf_arr[p] = indent;
     const dictionary = util.FindIndexInMemblk(g_zenv.dialogue_blk, 0);
     const dialogue = util.FindIndexInMemblk(g_zenv.dialogue_blk, 1);
     const text_str = util.FindIndexInMemblk(dialogue, vars.dialogue_message_index.*);
-    var src = text_str.ptr.?;
-    const src_end = src + text_str.size;
+    // A message past the end of the game's own is the randomizer's
+    // (Murahdahla's, rando/goals.zig), put in above.
+    var src: [*]const u8 = text_str.ptr orelse "".ptr;
+    var src_end = src + text_str.size;
+    if (rando_msg) |msg| {
+        src = msg.ptr;
+        src_end = msg.ptr + msg.len;
+    }
     var dst = vars.messaging_text_buffer;
     while (@intFromPtr(src) < @intFromPtr(src_end)) {
         const c = src[0];
@@ -2498,8 +2721,16 @@ pub export fn RenderText_Draw_MessageCharacters() callconv(.c) void {
             kTextCmd_Color,
             kTextCmd_Mark,
             kTextCmd_Mark2,
-            kTextCmd_Clear,
             => unreachable, // assert(0)
+            // The game's own text never clears the box, but the Entrance
+            // Randomizer's {PAGEBREAK} does (rando/script.zig): the box
+            // emptied and the text back at its first line.
+            kTextCmd_Clear => {
+                @memset(@as([*]u8, @ptrCast(vars.messaging_buf))[0..0x7e0], 0);
+                vars.vwf_curline.* = 0;
+                vars.vwf_flag_next_line.* = 1;
+                command_done = true;
+            },
             kTextCmd_ScrollSpd => {
                 vars.dialogue_scroll_speed.* = @truncate(TEXTCMD_PARAM(cmd));
                 command_done = true;
@@ -2581,6 +2812,7 @@ pub export fn RenderText_Draw_Finish() callconv(.c) void {
     vars.messaging_module.* = 0;
     vars.submodule_index.* = 0;
     vars.main_module_index.* = vars.saved_module_for_menu.*;
+    restoreLanguage();
 }
 
 /// One 16-row half of a glyph. The C writes this loop out twice, differing only
@@ -2630,6 +2862,16 @@ pub export fn VWF_RenderSingle(c: c_int) callconv(.c) void {
         vars.vwf_flag_next_line.* = 0;
     }
 
+    vwfDraw(c);
+    // In alttpr.com's font, the rest of a glyph wider than eight pixels,
+    // drawn as part of the same character (rando/alttpr_font.zig).
+    if (rando_game.active() and g_zenv.dialogue_font_blk.ptr == alttprFont().ptr) {
+        if (rando_font.wideRight(@intCast(c))) |right| vwfDraw(right);
+    }
+}
+
+/// Draws glyph `c` of the font at the line's next place.
+fn vwfDraw(c: c_int) void {
     const kFontData = util.FindIndexInMemblk(g_zenv.dialogue_font_blk, 0).ptr.?;
     const width = util.FindIndexInMemblk(g_zenv.dialogue_font_blk, 1).ptr.?[@intCast(c)];
     std.debug.assert(width <= 8);

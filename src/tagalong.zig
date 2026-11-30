@@ -413,7 +413,7 @@ pub export fn Follower_Initialize() callconv(.c) void { // 899efc
     tagalong_var4.* = 0;
     link_speed_setting.* = 0;
 
-    if (enhanced_features0.* & kFeatures0_TurnWhileDashing != 0) {
+    if (features.turnWhileDashing()) {
         link_player_handler_state.* = kPlayerState_Ground;
         link_is_running.* = 0;
     }

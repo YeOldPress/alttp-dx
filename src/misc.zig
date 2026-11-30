@@ -7,6 +7,12 @@ const preview_boot = @import("preview_boot.zig");
 const rtl = @import("zelda_rtl.zig");
 const audio = @import("audio.zig");
 const select_file = @import("select_file.zig");
+const rando_game = @import("rando/game.zig");
+const rando_receipt = @import("rando/receipt.zig");
+const rando_npcs = @import("rando/npcs.zig");
+const rando_fx = @import("rando/functionality.zig");
+const rando_dungeon_items = @import("rando/dungeon_items.zig");
+const rando_goals = @import("rando/goals.zig");
 
 const g_ram = &vars.g_ram;
 
@@ -112,35 +118,55 @@ extern fn Module19_TriforceRoom() void;
 extern fn Module1A_Credits() void;
 extern fn Module1B_SpawnSelect() void;
 
-pub export const kReceiveItem_Tab1 = [76]u8{
+// The item receipt tables, one entry per receipt number. The game's own run
+// 0x00 to 0x4b; the five after are the randomizer's, in z3randomizer's
+// numbering (rando/receipt.zig): 0x4c bomb capacity 50, 0x4d arrow capacity
+// 70, 0x4e half magic, 0x4f quarter magic, 0x50 the Master Sword from
+// anywhere but the pedestal (0x01 plays the pedestal's cutscene). Nothing the
+// game does itself hands those five over. Then, still z3randomizer's numbers,
+// 0x51 to 0x69, which nothing gives (each a green rupee's, should one ever
+// be), and the goal items (rando/goals.zig): 0x6a the Triforce, 0x6b a power
+// star and 0x6c a Triforce piece, each 16 pixels wide with nothing in the
+// inventory to set, and a graphic of their own over the one here.
+pub export const kReceiveItem_Tab1 = [rando_receipt.kReceiptCount]u8{
     0, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 0, 0, 2, 2, 2,
     2, 2, 2, 0, 2, 0, 2, 2, 0, 2, 2, 2, 2, 2, 2, 2,
     2, 2, 2, 2, 0, 2, 2, 2, 2, 2, 0, 2, 2, 2, 2, 2,
     2, 2, 2, 2, 0, 0, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-    2, 2, 0, 0, 2, 0, 2, 2, 2, 0, 2, 2,
+    2, 2, 0, 0, 2, 0, 2, 2, 2, 0, 2, 2, 2, 2, 0, 0,
+    0,
+    // 0x51 to 0x69, unused; 0x6a to 0x6c the goal items.
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2,
 };
-const kReceiveItem_Tab2 = [76]i8{
+const kReceiveItem_Tab2 = [rando_receipt.kReceiptCount]i8{
     -5, -5, -5, -5, -5, -4, -4, -5, -5, -4, -4, -4, -2, -4, -4, -4,
     -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4,
     -4, -4, -4, -5, -4, -4, -4, -4, -4, -4, -2, -4, -4, -4, -4, -4,
     -4, -4, -4, -4, -2, -2, -2, -4, -4, -4, -4, -4, -4, -4, -4, -4,
-    -4, -4, -2, -2, -4, -2, -4, -4, -4, -5, -4, -4,
+    -4, -4, -2, -2, -4, -2, -4, -4, -4, -5, -4, -4, -4, -4, -2, -2,
+    -5, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2,
+    -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -4, -4, -4,
 };
-const kReceiveItem_Tab3 = [76]u8{
+const kReceiveItem_Tab3 = [rando_receipt.kReceiptCount]u8{
     4, 4, 4, 4, 4, 0, 0, 4, 4, 4, 4, 4, 5, 0, 0, 0,
     0, 0, 0, 4, 0, 4, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 4, 4, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 4, 4, 0, 4, 0, 0, 0, 4, 0, 0,
+    0, 0, 4, 4, 0, 4, 0, 0, 0, 4, 0, 0, 0, 0, 4, 4,
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 0, 0, 0,
 };
-pub export const kReceiveItemGfx = [76]u8{
+pub export const kReceiveItemGfx = [rando_receipt.kReceiptCount]u8{
     6,    0x18, 0x18, 0x18, 0x2d, 0x20, 0x2e, 9,    9,    0xa,  8,    5,    0x10, 0xb,  0x2c, 0x1b,
     0x1a, 0x1c, 0x14, 0x19, 0xc,  7,    0x1d, 0x2f, 7,    0x15, 0x12, 0xd,  0xd,  0xe,  0x11, 0x17,
     0x28, 0x27, 4,    4,    0xf,  0x16, 3,    0x13, 1,    0x1e, 0x10, 0,    0,    0,    0,    0,
     0,    0x30, 0x22, 0x21, 0x24, 0x24, 0x24, 0x23, 0x23, 0x23, 0x29, 0x2a, 0x2c, 0x2b, 3,    3,
-    0x34, 0x35, 0x31, 0x33, 2,    0x32, 0x36, 0x37, 0x2c, 6,    0xc,  0x38,
+    0x34, 0x35, 0x31, 0x33, 2,    0x32, 0x36, 0x37, 0x2c, 6,    0xc,  0x38, 0x30, 2,    0x32, 0x32,
+    0x18, 0x34, 0x34, 0x34, 0x34, 0x34, 0x34, 0x34, 0x34, 0x34, 0x34, 0x34, 0x34, 0x34, 0x34, 0x34,
+    0x34, 0x34, 0x34, 0x34, 0x34, 0x34, 0x34, 0x34, 0x34, 0x34, 0,    0,    0,
 };
-pub export const kMemoryLocationToGiveItemTo = [76]u16{
+pub export const kMemoryLocationToGiveItemTo = [rando_receipt.kReceiptCount]u16{
     0xf359, 0xf359, 0xf359, 0xf359,
     0xf35a, 0xf35a, 0xf35a, 0xf345,
     0xf346, 0xf34b, 0xf342, 0xf340,
@@ -160,8 +186,17 @@ pub export const kMemoryLocationToGiveItemTo = [76]u16{
     0xf360, 0xf360, 0xf372, 0xf376,
     0xf376, 0xf373, 0xf360, 0xf360,
     0xf35c, 0xf359, 0xf34c, 0xf355,
+    0xf370, 0xf371, 0xf37b, 0xf37b,
+    0xf359, 0xf360, 0xf360, 0xf360,
+    0xf360, 0xf360, 0xf360, 0xf360,
+    0xf360, 0xf360, 0xf360, 0xf360,
+    0xf360, 0xf360, 0xf360, 0xf360,
+    0xf360, 0xf360, 0xf360, 0xf360,
+    0xf360, 0xf360, 0xf360, 0xf360,
+    0xf360, 0xf360, 0xf36a, 0xf36a,
+    0xf36a,
 };
-const kValueToGiveItemTo = [76]i8{
+const kValueToGiveItemTo = [rando_receipt.kReceiptCount]i8{
     1,    2,   3,   4,
     1,    2,   3,   1,
     1,    1,   1,   1,
@@ -181,6 +216,26 @@ const kValueToGiveItemTo = [76]i8{
     -100, -50, -1,  1,
     10,   -1,  -1,  -1,
     -1,   1,   3,   1,
+    7,    7,   1,   2,
+    2,    -1,  -1,  -1,
+    -1,   -1,  -1,  -1,
+    -1,   -1,  -1,  -1,
+    -1,   -1,  -1,  -1,
+    -1,   -1,  -1,  -1,
+    -1,   -1,  -1,  -1,
+    -1,   -1,  -1,  -1,
+    -1,
+};
+/// kWishPond2_OamFlags (sprite_main_tables.zig) for the randomizer's five
+/// receipt numbers, past the game's 76: each one's palette.
+pub const kReceiveItemOamFlagsExtra = [rando_receipt.kReceiptCount - 76]u8{
+    2, 2, 4, 4, 5,
+    4, 4, 4, 4, 4,
+    4, 4, 4, 4, 4,
+    4, 4, 4, 4, 4,
+    4, 4, 4, 4, 4,
+    4, 4, 4, 4, 4,
+    4, 4, 4,
 };
 const kDungeon_DefaultAttr = [384]u8{
     1,    1,    1,    0,    2,    1,    2,    0,    1,    1,    2,    2,    2,    2,    2,    2,
@@ -407,11 +462,16 @@ fn KillAghanim_Func12() callconv(.c) void {
     vars.nmi_disable_core_updates.* = 0;
     vars.main_module_index.* = 9;
     @as([*]u8, @ptrCast(vars.BG1VOFS_copy2))[0] = 0;
-    vars.music_control.* = if (vars.link_item_moon_pearl.* != 0) 9 else 4;
+    // Inverted comes out on the castle's ledge, in the Light World
+    // (rando/inverted.zig).
+    vars.music_control.* = if (vars.link_item_moon_pearl.* != 0) (if (@import("rando/inverted.zig").on()) @as(u8, 2) else 9) else 4;
     vars.savegame_map_icons_indicator.* = 6;
 }
 
 pub export fn Module_MainRouting() callconv(.c) void { // 8080b5
+    // An Inverted file's tables in, or the game's back (rando/inverted.zig),
+    // and an entrance shuffle's over them (rando/er/engine.zig).
+    @import("rando/er/engine.zig").syncTables();
     kMainRouting[vars.main_module_index.*]();
 }
 
@@ -637,6 +697,15 @@ pub export fn Dungeon_PrepOverlayDma_watergate(dst_in: c_int, r8_in: u16, r6: u1
 
 pub export fn Module05_LoadFile() callconv(.c) void { // 828136
     EnableForceBlank();
+    // Standard, starting again in the rain: the escape's ammunition
+    // (rando/standard.zig).
+    @import("rando/standard.zig").onFileLoad();
+    // Inverted: back home in the Dark World before Agahnim
+    // (rando/inverted.zig).
+    @import("rando/inverted.zig").onFileLoad();
+    // Randomized, the open world's: the same, by the mirror
+    // (rando/bugfixes.zig).
+    @import("rando/bugfixes.zig").onFileLoad();
     vars.overworld_map_state.* = 0;
     vars.dung_unk6.* = 0;
     vars.byte_7E02D4.* = 0;
@@ -683,7 +752,9 @@ pub export fn Module05_LoadFile() callconv(.c) void { // 828136
         LoadDungeonRoomRebuildHUD();
         return;
     }
-    if (vars.savegame_is_darkworld.* != 0) {
+    // Saved outdoors in the Dark World, or the Light World in Inverted:
+    // where Agahnim's Tower's top comes out.
+    if (@import("rando/inverted.zig").startsOnLedge(vars.savegame_is_darkworld.* != 0)) {
         if (vars.player_is_indoors.* != 0) {
             LoadDungeonRoomRebuildHUD();
             return;
@@ -706,7 +777,11 @@ pub export fn Module05_LoadFile() callconv(.c) void { // 828136
             LoadDungeonRoomRebuildHUD();
             return;
         }
-        vars.dialogue_message_index.* = if (vars.link_item_mirror.* == 2) 0x185 else 0x184;
+        // The mountain cave's on the start menu once the old man's home:
+        // randomized, by his flag rather than the mirror he gives in the
+        // game (rando/npcs.zig, z3randomizer's ItemCheck_OldMan).
+        const old_man_home = if (rando_game.active()) rando_npcs.given(.old_man) else vars.link_item_mirror.* == 2;
+        vars.dialogue_message_index.* = if (old_man_home) 0x185 else 0x184;
         Main_ShowTextMessage();
         Dungeon_LoadPalettes();
         vars.INIDISP_copy.* = 15;
@@ -854,7 +929,15 @@ pub export fn AncillaAdd_ItemReceipt(ain: u8, yin: u8, chest_pos: c_int) callcon
 
     const v: u8 = @bitCast(kValueToGiveItemTo[j]);
     const p: [*]u8 = g_ram[kMemoryLocationToGiveItemTo[j]..].ptr;
-    if (v & 0x80 == 0)
+    // A randomized file notes what's found of the items that share a slot,
+    // and never trades a slot's better item for a lesser one.
+    const rando = rando_game.active();
+    const sram = g_ram[0xf000..0xf500];
+    if (rando) rando_receipt.track(@intCast(j), sram);
+    // A key, big key, map or compass of another dungeon goes to that one
+    // (rando/dungeon_items.zig), in place of the game's own effect.
+    const credited = rando and rando_dungeon_items.receive(@intCast(j), sram);
+    if (v & 0x80 == 0 and !(rando and rando_receipt.keepsBetter(kMemoryLocationToGiveItemTo[j] - 0xf000, v, sram)))
         p[0] = v;
 
     if (j == 0x1f) {
@@ -863,7 +946,9 @@ pub export fn AncillaAdd_ItemReceipt(ain: u8, yin: u8, chest_pos: c_int) callcon
         vars.link_ability_flags.* |= if (j == 0x4b) 4 else 2;
     }
 
-    if (j == 0x1b or j == 0x1c) {
+    if (credited) {
+        Hud_RefreshIcon();
+    } else if (j == 0x1b or j == 0x1c) {
         Palette_UpdateGlovesColor();
     } else if (j == 0x37 or j == 0x38 or j == 0x39) {
         // The C assigns t through the comma operator as it tests each case.
@@ -923,6 +1008,10 @@ pub export fn AncillaAdd_ItemReceipt(ain: u8, yin: u8, chest_pos: c_int) callcon
     } else {
         ItemReceipt_GiveBottledItem(@intCast(j));
     }
+    if (rando) rando_receipt.afterReceive(sram);
+    if (rando) rando_fx.afterReceive(@intCast(j), sram);
+    // A goal item counts on the HUD, and the Triforce wins (rando/goals.zig).
+    if (rando and rando_goals.afterReceipt(@intCast(j))) Hud_RefreshIcon();
 
     var gfx = kReceiveItemGfx[j];
     if (gfx == 0xff) {
@@ -932,6 +1021,8 @@ pub export fn AncillaAdd_ItemReceipt(ain: u8, yin: u8, chest_pos: c_int) callcon
         Palette_Load_Shield();
     }
     DecodeAnimatedSpriteTile_variable(gfx);
+    // The goal items have a graphic of their own.
+    if (rando_goals.receiptTiles(@intCast(j))) |tiles| @memcpy(g_ram[0xbd40..0xbdc0], tiles);
 
     if ((gfx == 6 or gfx == 0x18) and j != 0) {
         DecompressSwordGraphics();
@@ -1126,6 +1217,18 @@ pub export fn Main_ShowTextMessage() callconv(.c) void { // 8ffdaa
     }
 }
 
+/// z3randomizer's Text Removal (Sprite_ShowMessageMinimal_Alt, and
+/// Main_ShowTextMessage_Alt where it hooks Main_ShowTextMessage: an item
+/// receipt's text): while alttpr.com's script is spoken, a message that's
+/// {NOTEXT} isn't shown. The game carries on, with the first answer of any
+/// choice taken. True when it's skipped.
+pub fn skipsMessage() bool {
+    if (!messaging.randoSkipsMessage(vars.dialogue_message_index.*)) return false;
+    vars.submodule_index.* = 0;
+    vars.choice_in_multiselect_box.* = 0;
+    return true;
+}
+
 pub export fn HandleItemTileAction_Overworld(x: u16, y: u16) callconv(.c) u8 { // 9bbd7a
     if (vars.player_is_indoors.* != 0)
         return HandleItemTileAction_Dungeon(x, y);
@@ -1134,16 +1237,21 @@ pub export fn HandleItemTileAction_Overworld(x: u16, y: u16) callconv(.c) u8 { /
 
 const testing = std.testing;
 
-test "the item receipt tables all cover the same 76 items" {
-    try testing.expectEqual(76, kReceiveItem_Tab1.len);
-    try testing.expectEqual(76, kReceiveItem_Tab2.len);
-    try testing.expectEqual(76, kReceiveItem_Tab3.len);
-    try testing.expectEqual(76, kReceiveItemGfx.len);
-    try testing.expectEqual(76, kMemoryLocationToGiveItemTo.len);
-    try testing.expectEqual(76, kValueToGiveItemTo.len);
-    // Every target address is inside the save-game block.
+test "the item receipt tables all cover the game's 76 items and the randomizer's, up to 0x6c" {
+    try testing.expectEqual(0x6d, kReceiveItem_Tab1.len);
+    try testing.expectEqual(0x6d, kReceiveItem_Tab2.len);
+    try testing.expectEqual(0x6d, kReceiveItem_Tab3.len);
+    try testing.expectEqual(0x6d, kReceiveItemGfx.len);
+    try testing.expectEqual(0x6d, kMemoryLocationToGiveItemTo.len);
+    try testing.expectEqual(0x6d, kValueToGiveItemTo.len);
+    try testing.expectEqual(0x6d, 76 + kReceiveItemOamFlagsExtra.len);
+    // Every target address is inside the save-game block's inventory.
     for (kMemoryLocationToGiveItemTo) |addr|
-        try testing.expect(addr >= 0xf340 and addr <= 0xf37a);
+        try testing.expect(addr >= 0xf340 and addr <= 0xf37b);
+    // The Master Sword off the pedestal is the pedestal's, less the cutscene.
+    try testing.expectEqual(kMemoryLocationToGiveItemTo[1], kMemoryLocationToGiveItemTo[0x50]);
+    try testing.expectEqual(kValueToGiveItemTo[1], kValueToGiveItemTo[0x50]);
+    try testing.expectEqual(kReceiveItemGfx[1], kReceiveItemGfx[0x50]);
 }
 
 test "the dungeon default tile attributes fill both copied ranges" {

@@ -827,51 +827,30 @@ fn parseBoolBit(value: [*:0]const u8, data: *u32, mask: u32) bool {
     return true;
 }
 
-/// Applies one setting to g_config the way reading it from zelda3.ini would,
-/// for the in-game settings menu. Only the plain sections are handled; key
-/// bindings stay with the file. False when the section, key or value isn't
-/// understood.
-/// The choices a randomizer seed starts with, from [Randomizer]: where the
-/// item tracker goes, widescreen pixels a side, rumble strength and whether
-/// to look for MSU-1 tracks. Separate from the normal game's settings.
-pub var g_tracker: []const u8 = "panel";
-pub var g_rando_margin: u8 = 0;
-pub var g_rando_rumble: u8 = 100;
-/// Whether a seed plays the game's own MSU-1 pack, from MSUPath.
-pub var g_rando_msu: bool = true;
-/// Everything else about the tracker: TrackerSize, TrackerMaps and the rest.
+/// The built-in randomizer's [Randomizer] section: where the item tracker
+/// goes, and everything else about it.
+pub var g_tracker: []const u8 = "overlay";
+/// TrackerSize, TrackerMaps and the rest.
 pub var g_tracker_opts: @import("tracker.zig").Options = .{};
 
 fn handleRandomizer(key: [*:0]const u8, value: [*:0]u8) bool {
     if (util.StringEqualsNoCase(key, "Tracker")) {
         g_tracker = std.mem.span(value);
         return true;
-    } else if (util.StringEqualsNoCase(key, "Widescreen")) {
-        const v = std.mem.span(value);
-        const h: c_int = 224;
-        g_rando_margin = if (std.mem.eql(u8, v, "16:9"))
-            @intCast(@divTrunc(@divTrunc(h * 16, 9) - 256, 2))
-        else if (std.mem.eql(u8, v, "16:10"))
-            @intCast(@divTrunc(@divTrunc(h * 16, 10) - 256, 2))
-        else if (std.mem.eql(u8, v, "18:9"))
-            @intCast(@divTrunc(@divTrunc(h * 18, 9) - 256, 2))
-        else
-            0;
-        return true;
-    } else if (util.StringEqualsNoCase(key, "Rumble")) {
-        g_rando_rumble = @intCast(std.math.clamp(atoi(value), 0, 100));
-        return true;
-    } else if (util.StringEqualsNoCase(key, "MSU")) {
-        // An earlier switch, replaced by MSUGamePath; read and left alone.
-        return true;
-    } else if (util.StringEqualsNoCase(key, "MSUSeedTracks")) {
-        return true; // gone: seeds play the game's pack
-    } else if (util.StringEqualsNoCase(key, "MSUGamePath")) {
-        return ParseBool(value, &g_rando_msu);
+    }
+    // What alttpr.com seeds started with, before they moved out to
+    // alttpr-player: Widescreen, Rumble and MSUGamePath, and the switches
+    // those replaced. An older ini still has them; they're read and left.
+    for ([_][*:0]const u8{ "Widescreen", "Rumble", "MSU", "MSUSeedTracks", "MSUGamePath" }) |gone| {
+        if (util.StringEqualsNoCase(key, gone)) return true;
     }
     return g_tracker_opts.set(std.mem.span(key), std.mem.span(value));
 }
 
+/// Applies one setting to g_config the way reading it from zelda3.ini would,
+/// for the in-game settings menu. Only the plain sections are handled; key
+/// bindings stay with the file. False when the section, key or value isn't
+/// understood.
 pub fn applySetting(section: []const u8, key: []const u8, value: []const u8) bool {
     const id: c_int = if (std.mem.eql(u8, section, "Graphics"))
         1
@@ -886,9 +865,13 @@ pub fn applySetting(section: []const u8, key: []const u8, value: []const u8) boo
     else
         return false;
     var key_buf: [64]u8 = undefined;
-    var value_buf: [64]u8 = undefined;
     const key_z = std.fmt.bufPrintSentinel(&key_buf, "{s}", .{key}, 0) catch return false;
-    const value_z = std.fmt.bufPrintSentinel(&value_buf, "{s}", .{value}, 0) catch return false;
+    // The value outlives the call: the settings that are names (General.
+    // Language, the MSU folder, Link's graphics) keep a pointer to it, as
+    // they do into the ini file's text. A copy of a few bytes is kept for
+    // every setting applied, which happens a setting at a time.
+    if (value.len >= 64) return false;
+    const value_z = std.heap.c_allocator.dupeSentinel(u8, value, 0) catch return false;
     return handleIniConfig(id, key_z.ptr, value_z.ptr);
 }
 
@@ -1242,6 +1225,16 @@ test "Volume reads as a percentage and stays between 0 and 100" {
     try testing.expectEqual(@as(u8, 100), g_config.volume);
     try testing.expect(applySetting("Sound", "Volume", "-5"));
     try testing.expectEqual(@as(u8, 0), g_config.volume);
+}
+
+test "a name applied as a setting is still there after the call" {
+    const before = g_config.language;
+    defer g_config.language = before;
+    try testing.expect(applySetting("General", "Language", "de"));
+    // Write over the stack the call used.
+    var junk: [256]u8 = @splat(0xaa);
+    std.mem.doNotOptimizeAway(&junk);
+    try testing.expectEqualStrings("de", std.mem.span(g_config.language.?));
 }
 
 test "ParseBool accepts the documented spellings" {

@@ -18,6 +18,7 @@ const tile_detect = @import("tile_detect.zig");
 const zelda_rtl = @import("zelda_rtl.zig");
 const main_mod = @import("main.zig");
 const achievements = @import("achievements.zig");
+const rando_fx = @import("rando/functionality.zig");
 
 const g_ram = &vars.g_ram;
 const OamEnt = vars.OamEnt;
@@ -759,6 +760,28 @@ pub export fn Sprite_ShowSolicitedMessage(k: c_int, msg: u16) callconv(.c) c_int
     return @as(c_int, dir) ^ 0x103;
 }
 
+/// z3randomizer's Sprite_ShowSolicitedMessageIfPlayerFacing_Alt, which
+/// Sahasrahla and the bomb shop's owner talk with while alttpr.com's script
+/// is spoken: Sprite_ShowSolicitedMessage's checks, but it's `say` that's
+/// said, if anything (dialog.asm's DialogSahasrahla and DialogBombShopGuy
+/// pick it), and talking counts as having spoken all the same.
+pub fn Sprite_ShowSolicitedMessageAlt(k: c_int, msg: u16, say: ?u16) c_int {
+    const ki: usize = @intCast(k);
+    vars.dialogue_message_index.* = msg;
+    if (!Sprite_CheckDamageToLink_same_layer(k) or
+        Sprite_CheckIfLinkIsBusy() or
+        vars.filtered_joypad_L.* & 0x80 == 0 or
+        vars.sprite_delay_aux4[ki] != 0 or
+        vars.link_auxiliary_state.* == 2)
+        return vars.sprite_D[ki];
+    const dir = Sprite_DirectionToFaceLink(k, null);
+    if (vars.link_direction_facing.* != tables.kShowMessageFacing_Tab0[dir])
+        return vars.sprite_D[ki];
+    if (say) |m| Sprite_ShowMessageUnconditional(m);
+    vars.sprite_delay_aux4[ki] = 64;
+    return @as(c_int, dir) ^ 0x103;
+}
+
 pub export fn Sprite_ShowMessageOnContact(k: c_int, msg: u16) callconv(.c) c_int {
     const ki: usize = @intCast(k);
     vars.dialogue_message_index.* = msg;
@@ -770,11 +793,15 @@ pub export fn Sprite_ShowMessageOnContact(k: c_int, msg: u16) callconv(.c) c_int
 
 pub export fn Sprite_ShowMessageUnconditional(msg: u16) callconv(.c) void {
     vars.dialogue_message_index.* = msg;
-    vars.byte_7E0223.* = 0;
-    vars.messaging_module.* = 0;
-    vars.submodule_index.* = 2;
-    vars.saved_module_for_menu.* = vars.main_module_index.*;
-    vars.main_module_index.* = 14;
+    // A blanked line isn't shown (misc.zig's skipsMessage), but Link is
+    // stopped as for any other.
+    if (!misc.skipsMessage()) {
+        vars.byte_7E0223.* = 0;
+        vars.messaging_module.* = 0;
+        vars.submodule_index.* = 2;
+        vars.saved_module_for_menu.* = vars.main_module_index.*;
+        vars.main_module_index.* = 14;
+    }
     Sprite_NullifyHookshotDrag();
     vars.link_speed_setting.* = 0;
     Link_CancelDash();
@@ -806,6 +833,7 @@ pub export fn Sprite_TutorialGuard_ShowMessageOnContact(k: c_int, msg: u16) call
 }
 
 pub export fn Sprite_ShowMessageMinimal() callconv(.c) void {
+    if (misc.skipsMessage()) return;
     vars.byte_7E0223.* = 0;
     vars.messaging_module.* = 0;
     vars.submodule_index.* = 2;
@@ -895,12 +923,23 @@ pub export fn Sprite_SpawnSecret(k: c_int) callconv(.c) void {
     var b: usize = loPtr(vars.dung_secrets_unk1).*;
     if (b == 0)
         return;
-    if (b == 4)
-        b = 19 + (misc.GetRandomNumber() & 3);
-    if (tables.kSpawnSecretItems[b - 1] == 0)
+    // With enemy shuffle, the soldiers and rock crabs under bushes are the
+    // area's enemy, and a random one is a heart or a fairy if anything
+    // (rando/enemies.zig); the rest of the spawn goes as the secret's own.
+    const enemies = @import("rando/enemies.zig");
+    const own: u8 = if (enemies.bushesOn())
+        enemies.bushItem(@intCast(b), if (b == 4) misc.GetRandomNumber() else 0)
+    else blk: {
+        if (b == 4)
+            b = 19 + (misc.GetRandomNumber() & 3);
+        break :blk tables.kSpawnSecretItems[b - 1];
+    };
+    // Under the rupee bow, the arrow refill is a blue rupee (rando/retro.zig).
+    const item = @import("rando/retro.zig").arrowDrop(.secret, b - 1, own);
+    if (item == 0)
         return;
     var info: SpriteSpawnInfo = undefined;
-    const j = Sprite_SpawnDynamically(k, tables.kSpawnSecretItems[b - 1], &info);
+    const j = Sprite_SpawnDynamically(k, item, &info);
     if (j < 0)
         return;
     const ji: usize = @intCast(j);
@@ -1243,6 +1282,11 @@ pub export fn Sprite_HandleAbsorptionByPlayer(k: c_int) callconv(.c) void {
             if (t == 13) {
                 vars.item_receipt_method.* = 0;
                 Link_ReceiveItem(0x32, 0);
+            } else if (@import("rando/standing.zig").heraCageGive(vars.dungeon_room_index.*, vars.sprite_die_action[ki])) |item| {
+                // Randomized: the Tower of Hera's caged key is the item
+                // placed there, held up (rando/standing.zig).
+                vars.item_receipt_method.* = 0;
+                Link_ReceiveItem(item, 0);
             } else {
                 vars.link_num_keys.* +%= 1;
             }
@@ -2209,6 +2253,8 @@ pub export fn Guard_ParrySwordAttacks(k: c_int) callconv(.c) void {
 
 pub export fn Sprite_AttemptZapDamage(k: c_int) callconv(.c) void {
     const ki: usize = @intCast(k);
+    // A Mimic the sword hits is a green Eyegore from then on (rando/enemies.zig).
+    @import("rando/enemies.zig").swordHit(ki);
     var a = vars.sprite_type[ki];
     // The C reassigns `a` inside the condition via `a = link_sword_type`.
     var cond = false;
@@ -2294,8 +2340,10 @@ pub export fn Sprite_ApplyCalculatedDamage(k: c_int, a: c_int) callconv(.c) void
     if (vars.sprite_flags3[ki] & 0x40 != 0 or vars.sprite_type[ki] >= 0xD8)
         return;
     const dtd: usize = vars.damage_type_determiner.*;
-    const sub = vars.enemy_damage_data[(@as(usize, vars.sprite_type[ki]) * 16) | dtd];
-    const dmg = tables.kEnemyDamages[(dtd * 8) | sub];
+    // A Mimic and a killable Thief are hurt as a green Eyegore (rando/enemies.zig).
+    const row: usize = @import("rando/enemies.zig").damageType(vars.sprite_type[ki]);
+    const sub = vars.enemy_damage_data[(row * 16) | dtd];
+    const dmg = rando_fx.itemDamage((dtd * 8) | sub, tables.kEnemyDamages[(dtd * 8) | sub]);
     Sprite_GiveDamage(k, dmg, @truncate(@as(u32, @bitCast(a))));
 }
 
@@ -2304,7 +2352,7 @@ pub export fn Sprite_GiveDamage(k: c_int, dmg: u8, r0_hit_timer: u8) callconv(.c
     if (dmg == 249) {
         // The woman sweeping in Kakariko, powdered into a fairy.
         if (vars.sprite_type[ki] == 0x2a) achievements.happened(.sweeping_lady);
-        Sprite_Func18(k, 0xe3);
+        Sprite_Func18(k, rando_fx.powderedFairyPrize());
         return;
     }
     if (dmg == 250) {
@@ -2500,7 +2548,11 @@ pub export fn Sprite_MiniMoldorm_Recoil(k: c_int) callconv(.c) void {
         Sprite_KillFriends();
         vars.sprite_state[ki] = 9;
         vars.sprite_ignore_projectile[ki] = 9;
-        if (vars.is_in_dark_world.* == 0) {
+        // Randomized: which Agahnim by the room, and the world set for his
+        // warp (rando/bugfixes.zig, z3randomizer's GetAgahnimDeath).
+        const rando_fixes = @import("rando/bugfixes.zig");
+        rando_fixes.onAgahnimDeath();
+        if ((rando_fixes.agahnimIndex() orelse vars.is_in_dark_world.*) == 0) {
             vars.sprite_ai_state[ki] = 10;
             vars.sprite_delay_main[ki] = 255;
             vars.sprite_z_vel[ki] = 32;
@@ -2708,6 +2760,10 @@ pub export fn Sprite_CheckDamageFromLink(k: c_int) callconv(.c) u8 {
         vars.sprite_floor[ki] != vars.link_is_on_lower_level.* or
         vars.player_oam_y_offset.* == 0x80)
         return 0;
+    // Ganon, while the seed's goal isn't met, can't be struck in the dark
+    // of his last phases (rando/goals.zig).
+    if (@import("rando/goals.zig").ganonShielded(vars.sprite_type[ki], vars.sprite_ai_state[ki]))
+        return 0;
 
     var hb: SpriteHitBox = undefined;
     Player_SetupActionHitBox(&hb);
@@ -2720,7 +2776,8 @@ pub export fn Sprite_CheckDamageFromLink(k: c_int) callconv(.c) u8 {
         return kCheckDamageFromPlayer_Carry | kCheckDamageFromPlayer_Ne;
 
     if (vars.link_item_in_hand.* & 10 != 0) {
-        if (vars.sprite_type[ki] >= 0xd6)
+        // Swordless, the hammer hits Ganon (rando/functionality.zig).
+        if (vars.sprite_type[ki] >= rando_fx.hammerIgnoresFrom())
             return 0;
         if (vars.sprite_state[ki] == 11 and vars.sprite_unk5[ki] != 0) {
             vars.sprite_state[ki] = 2;
@@ -2817,7 +2874,7 @@ pub export fn Sprite_AttemptDamageToLinkPlusRecoil(k: c_int) callconv(.c) void {
     Sprite_ApplyRecoilToLink(k, 24);
     vars.link_auxiliary_state.* = 1;
     const idx: usize = 3 * @as(usize, vars.sprite_bump_damage[ki] & 0xf) + vars.link_armor.*;
-    vars.link_give_damage.* = @bitCast(tables.kPlayerDamages[idx]);
+    vars.link_give_damage.* = @bitCast(@import("rando/enemies.zig").playerDamage(idx));
     if (vars.sprite_type[ki] == 0x61 and vars.sprite_C[ki] != 0) {
         vars.link_actual_vel_x.* = vars.sprite_x_vel[ki] *% 2;
         vars.link_actual_vel_y.* = vars.sprite_y_vel[ki] *% 2;
@@ -3124,7 +3181,7 @@ pub export fn ForcePrizeDrop(k: c_int, prize_in: u8, slot: u8) callconv(.c) void
     const s: usize = slot;
     const prize: usize = (@as(usize, prize_in) * 8) | vars.prizes_arr1[s];
     vars.prizes_arr1[s] = (vars.prizes_arr1[s] +% 1) & 7;
-    PrepareEnemyDrop(k, tables.kPrizeItems[prize]);
+    PrepareEnemyDrop(k, rando_fx.prizeDrop(tables.kPrizeItems[prize]));
 }
 
 pub export fn PrepareEnemyDrop(k: c_int, item: u8) callconv(.c) void {
@@ -3423,6 +3480,12 @@ pub export fn Sprite_InitializeMirrorPortal() callconv(.c) void {
 
     vars.sprite_floor[ji] = 0;
     vars.sprite_ignore_projectile[ji] = 1;
+    // Inverted's portal is in the Dark World, in its palette there (VT's
+    // 0xc6 for the sprite's flags, rando/inverted.zig).
+    if (@import("rando/inverted.zig").on()) {
+        vars.sprite_flags3[ji] = 0xc6;
+        vars.sprite_oam_flags[ji] = 6;
+    }
 }
 
 pub export fn Sprite_InitializeSlots() callconv(.c) void {
@@ -3475,6 +3538,8 @@ pub export fn Dungeon_ResetSprites() callconv(.c) void {
             vars.sprite_where_in_room[blk] = 0;
     }
     Dungeon_LoadSprites();
+    // Boss shuffle moves an arena's boss to where the arena is.
+    @import("rando/boss_arenas.zig").afterResetSprites();
 }
 
 pub export fn Dungeon_CacheTransSprites() callconv(.c) void {
@@ -3546,7 +3611,12 @@ pub export fn Sprite_DisableAll() callconv(.c) void {
 }
 
 pub export fn Dungeon_LoadSprites() callconv(.c) void {
-    var src: [*]const u8 = kDungeonSprites() + kDungeonSpriteOffs()[vars.dungeon_room_index2.*];
+    // With boss shuffle, an arena's list is its boss's (rando/boss_arenas.zig),
+    // and with enemy shuffle every room's has its enemies (rando/enemies.zig).
+    var src: [*]const u8 = @import("rando/enemies.zig").spriteList(
+        vars.dungeon_room_index2.*,
+        kDungeonSprites() + kDungeonSpriteOffs()[vars.dungeon_room_index2.*],
+    );
     vars.byte_7E0FB1.* = @truncate((vars.dungeon_room_index2.* >> 3) & 0xfe);
     vars.byte_7E0FB0.* = @truncate((vars.dungeon_room_index2.* & 0xf) << 1);
     vars.sort_sprites_setting.* = src[0];
@@ -3675,6 +3745,13 @@ pub export fn Overworld_LoadSprites() callconv(.c) void {
         const r6: u8 = (src[1] >> 4) +% r2;
         const r5: u8 = (src[1] & 0xf) | (src[0] << 4);
         vars.sprite_where_in_overworld[@as(usize, r5) | (@as(usize, r6) << 8)] = src[2] +% 1;
+    }
+    // Murahdahla in the castle's courtyard, while Triforce Hunt's pieces are
+    // turned in to him (rando/goals.zig), as alttpr.com's list has him.
+    if (@import("rando/goals.zig").murahdahlaSprite(vars.overworld_area_index.*)) |e| {
+        const r6: u8 = (e[1] >> 4) +% ((e[0] >> 4) << 2);
+        const r5: u8 = (e[1] & 0xf) | (e[0] << 4);
+        vars.sprite_where_in_overworld[@as(usize, r5) | (@as(usize, r6) << 8)] = e[2] +% 1;
     }
 }
 
@@ -4072,7 +4149,11 @@ pub export fn Garnish10_GanonBatFlame(k: c_int) callconv(.c) void {
 
 pub export fn Garnish0C_TrinexxIceBreath(k: c_int) callconv(.c) void {
     const ki: usize = @intCast(k);
-    if (vars.garnish_countdown[ki] == 0x50 and (vars.submodule_index.* | vars.flag_unk1.*) == 0) {
+    // Not on a seed alttpr.com runs Enemizer on, which takes it out
+    // (rando/enemies.zig).
+    if (vars.garnish_countdown[ki] == 0x50 and (vars.submodule_index.* | vars.flag_unk1.*) == 0 and
+        @import("rando/enemies.zig").trinexxIceFloor())
+    {
         Dungeon_UpdateTileMapWithCommonTile(Garnish_GetX(k), @as(c_int, Garnish_GetY(k)) - 16, 18);
     }
     var pt: Point16U = undefined;
@@ -4342,11 +4423,12 @@ pub export fn SpritePrep_LoadProperties(k: c_int) callconv(.c) void {
     SpritePrep_ResetProperties(k);
     const j: usize = vars.sprite_type[ki];
     vars.sprite_flags2[ki] = tables.kSpriteInit_Flags2[j];
-    vars.sprite_health[ki] = tables.kSpriteInit_Health[j];
+    // Enemy health and damage are the seed's (rando/enemies.zig).
+    vars.sprite_health[ki] = @import("rando/enemies.zig").health(@intCast(j));
     vars.sprite_flags4[ki] = tables.kSpriteInit_Flags4[j];
-    vars.sprite_flags5[ki] = tables.kSpriteInit_Flags5[j];
+    vars.sprite_flags5[ki] = @import("rando/boss_arenas.zig").flags5(@intCast(j), tables.kSpriteInit_Flags5[j]);
     vars.sprite_defl_bits[ki] = tables.kSpriteInit_DeflBits[j];
-    vars.sprite_bump_damage[ki] = tables.kSpriteInit_BumpDamage[j];
+    vars.sprite_bump_damage[ki] = @import("rando/enemies.zig").bumpDamage(@intCast(j));
     vars.sprite_flags[ki] = tables.kSpriteInit_Flags[j];
     vars.sprite_room[ki] = if (vars.player_is_indoors.* != 0)
         @truncate(vars.dungeon_room_index2.*)
@@ -4481,7 +4563,7 @@ pub export fn Overworld_SubstituteAlternateSecret() callconv(.c) void {
     vars.overworld_secret_subst_ctr.* +%= 1;
     if (tables.kSecretSubst_Tab0[loPtr(vars.overworld_area_index).* & 0x3f] &
         tables.kSecretSubst_Tab1[j] == 0)
-        loPtr(vars.dung_secrets_unk1).* = tables.kSecretSubst_Tab2[j];
+        loPtr(vars.dung_secrets_unk1).* = @import("rando/enemies.zig").secretSubst(j, tables.kSecretSubst_Tab2[j]);
 }
 
 pub export fn Sprite_ApplyConveyor(k: c_int, j: c_int) callconv(.c) void {

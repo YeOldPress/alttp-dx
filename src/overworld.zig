@@ -421,6 +421,8 @@ const kModule_PreOverworld = [3]*const PlayerHandlerFunc{
 };
 
 pub export fn GetMap8toTileAttr() callconv(.c) [*]const u8 {
+    // Inverted's Turtle Rock tail (rando/inverted.zig).
+    if (@import("rando/inverted.zig").tileAttributes()) |t| return t;
     return kMap8DataToTileAttr();
 }
 
@@ -451,6 +453,9 @@ pub export fn LookupInOwEntranceTab2(pos: u16) callconv(.c) c_int {
 
 pub export fn CanEnterWithTagalong(e: c_int) callconv(.c) bool {
     const t = vars.follower_indicator.*;
+    // Entrance shuffle lets the frog and the smith through any door
+    // (z3randomizer's SmithTravelsFreely, rando/er/engine.zig).
+    if ((t == 7 or t == 8) and @import("rando/er/engine.zig").smithTravelsFreely()) return true;
     return t == 0 or t == 5 or t == 14 or t == 1 or ((t == 7 or t == 8) and e >= 59);
 }
 
@@ -480,7 +485,10 @@ pub export fn Overworld_Func1E() callconv(.c) void {
 }
 
 pub export fn Overworld_GetSignText(area: c_int) callconv(.c) u16 {
-    return kOverworld_SignText()[@intCast(area)];
+    const sign = kOverworld_SignText()[@intCast(area)];
+    // alttpr.com's script: z3randomizer's own signs, a big screen's by the
+    // quarter Link's in (rando/script.zig).
+    return @import("rando/script.zig").signText(@intCast(area), vars.overworld_area_is_big.* != 0, vars.link_x_coord.*, vars.link_y_coord.*, sign);
 }
 
 pub export fn GetOverworldSpritePtr(area: c_int) callconv(.c) [*]const u8 {
@@ -490,7 +498,9 @@ pub export fn GetOverworldSpritePtr(area: c_int) callconv(.c) [*]const u8 {
         1
     else
         0;
-    return kOverworldSprites() + kOverworldSpriteOffs()[@as(usize, @intCast(area)) + base * 144];
+    const i = @as(usize, @intCast(area)) + base * 144;
+    // Enemy shuffle's enemies (rando/enemies.zig).
+    return @import("rando/enemies.zig").overworldSprites(i, kOverworldSprites() + kOverworldSpriteOffs()[i]);
 }
 
 pub export fn GetOverworldBgPalette(idx: c_int) callconv(.c) u8 {
@@ -498,7 +508,9 @@ pub export fn GetOverworldBgPalette(idx: c_int) callconv(.c) u8 {
 }
 
 pub export fn Sprite_LoadGraphicsProperties() callconv(.c) void {
-    @memcpy((vars.overworld_sprite_gfx + 64)[0..64], (kOverworldSpriteGfx() + 0xc0)[0..64]);
+    // Enemy shuffle's sprite sets (rando/enemies.zig).
+    const gfx = @import("rando/enemies.zig").overworldSpriteGfx(kOverworldSpriteGfx());
+    @memcpy((vars.overworld_sprite_gfx + 64)[0..64], (gfx + 0xc0)[0..64]);
     @memcpy((vars.overworld_sprite_palettes + 64)[0..64], (kOverworldSpritePalettes() + 0xc0)[0..64]);
     Sprite_LoadGraphicsProperties_light_world_only();
 }
@@ -510,7 +522,8 @@ pub export fn Sprite_LoadGraphicsProperties_light_world_only() callconv(.c) void
         1
     else
         2;
-    @memcpy(vars.overworld_sprite_gfx[0..64], (kOverworldSpriteGfx() + i * 64)[0..64]);
+    const gfx = @import("rando/enemies.zig").overworldSpriteGfx(kOverworldSpriteGfx());
+    @memcpy(vars.overworld_sprite_gfx[0..64], (gfx + i * 64)[0..64]);
     @memcpy(vars.overworld_sprite_palettes[0..64], (kOverworldSpritePalettes() + i * 64)[0..64]);
 }
 
@@ -639,7 +652,13 @@ pub export fn PreOverworld_LoadProperties() callconv(.c) void {
         LoadOverworldFromSpecialOverworld();
     }
     Overworld_SetSongList();
-    vars.link_num_keys.* = 0xff;
+    // Retro's keys come along outside (rando/dungeon_items.zig).
+    vars.link_num_keys.* = @import("rando/dungeon_items.zig").keysOnEntry(0xff);
+    // Inverted: the world is the area's (rando/inverted.zig), and the same
+    // with entrance shuffle (rando/er/engine.zig).
+    @import("rando/inverted.zig").onOverworldFromInside();
+    @import("rando/er/engine.zig").onOverworldFromInside();
+    if (@import("rando/er/engine.zig").fixFrogSmith()) load_gfx.LoadFollowerGraphics();
     hud.Hud_RefillLogic();
 
     const sc: u8 = @truncate(vars.overworld_screen_index.*);
@@ -679,9 +698,12 @@ pub export fn PreOverworld_LoadProperties() callconv(.c) void {
     }
     if (!skip_dark_override and vars.savegame_is_darkworld.* != 0) {
         xt = if (sc == 0x40 or sc == 0x43 or sc == 0x45 or sc == 0x47) 13 else 9;
-        if (vars.link_item_moon_pearl.* == 0)
-            xt = 4;
     }
+    // The bunny's music, where Link's one without the Moon Pearl (the Light
+    // World in Inverted, rando/inverted.zig).
+    if (!skip_dark_override and vars.link_item_moon_pearl.* == 0 and
+        !@import("rando/inverted.zig").homeWorld(vars.savegame_is_darkworld.* != 0))
+        xt = 4;
     vars.queued_music_control.* = xt;
 
     load_gfx.DecompressAnimatedOverworldTiles(ow_anim_tiles);
@@ -702,7 +724,7 @@ pub export fn PreOverworld_LoadProperties() callconv(.c) void {
         load_gfx.DecodeAnimatedSpriteTile_variable(0x1e);
     vars.saved_module_for_menu.* = 9;
     Sprite_ReloadAll_Overworld();
-    if (vars.overworld_screen_index.* & 0x40 == 0)
+    if (@import("rando/inverted.zig").homeWorld(vars.overworld_screen_index.* & 0x40 != 0))
         Sprite_InitializeMirrorPortal();
     vars.sound_effect_ambient.* = if (vars.sram_progress_indicator.* < 2) 1 else 5;
     if (vars.follower_indicator.* == 6)
@@ -715,7 +737,7 @@ pub export fn PreOverworld_LoadProperties() callconv(.c) void {
     vars.link_speed_setting.* = 0;
     vars.draw_water_ripples_or_grass.* = 0;
     Dungeon_ResetTorchBackgroundAndPlayerInner();
-    if (vars.link_item_moon_pearl.* == 0 and vars.savegame_is_darkworld.* != 0) {
+    if (vars.link_item_moon_pearl.* == 0 and !@import("rando/inverted.zig").homeWorld(vars.savegame_is_darkworld.* != 0)) {
         vars.link_is_bunny.* = 1;
         vars.link_is_bunny_mirror.* = 1;
         vars.link_player_handler_state.* = kPlayerState_PermaBunny;
@@ -744,7 +766,7 @@ pub export fn ForceNonbunnyStatus() callconv(.c) void {
     vars.link_is_bunny.* = 0;
     vars.link_is_bunny_mirror.* = 0;
 
-    if (features.enhanced_features0.* & features.kFeatures0_TurnWhileDashing != 0)
+    if (features.turnWhileDashing())
         vars.link_is_running.* = 0;
 }
 
@@ -1088,7 +1110,7 @@ pub export fn OverworldHandleTransitions() callconv(.c) void {
     const new_area = tables.kOverworldAreaHeads[pushed] | vars.savegame_is_darkworld.*;
     loPtr(vars.overworld_screen_index).* = new_area;
     loPtr(vars.overworld_area_index).* = new_area;
-    if (vars.savegame_is_darkworld.* == 0 or vars.link_item_moon_pearl.* != 0) {
+    if (@import("rando/inverted.zig").homeWorld(vars.savegame_is_darkworld.* != 0) or vars.link_item_moon_pearl.* != 0) {
         const music = vars.overworld_music[new_area];
         if (music & 0xf0 == 0)
             vars.sound_effect_ambient.* = 5;
@@ -1189,6 +1211,8 @@ pub export fn Module09_LoadAuxGFX() callconv(.c) void {
     vars.save_ow_event_info[0x7b] &= ~@as(u8, 0x20);
     vars.save_dung_info[267] &= ~@as(u16, 0x80);
     vars.save_dung_info[40] &= ~@as(u16, 0x100);
+    // Randomized: Swamp Palace's water too (rando/bugfixes.zig).
+    @import("rando/bugfixes.zig").swampWaterReset();
     load_gfx.LoadTransAuxGFX();
     load_gfx.PrepTransAuxGfx();
     vars.nmi_subroutine_index.* = 9;
@@ -1687,7 +1711,7 @@ pub export fn MirrorWarp_FinalizeAndLoadDestination() callconv(.c) void {
     const m = vars.overworld_music[loPtr(vars.overworld_screen_index).*];
     vars.music_control.* = m & 0xf;
     vars.sound_effect_ambient.* = m >> 4;
-    if (loPtr(vars.overworld_screen_index).* >= 0x40 and vars.link_item_moon_pearl.* == 0)
+    if (!@import("rando/inverted.zig").homeWorld(loPtr(vars.overworld_screen_index).* >= 0x40) and vars.link_item_moon_pearl.* == 0)
         vars.music_control.* = 4;
 
     vars.saved_module_for_menu.* = vars.submodule_index.*;
@@ -1749,7 +1773,7 @@ pub export fn MirrorWarp_LoadSpritesAndColors() callconv(.c) void {
     Link_ItemReset_FromOverworldThings();
     Dungeon_ResetTorchBackgroundAndPlayerInner();
     vars.link_player_handler_state.* = kPlayerState_Mirror;
-    if (vars.overworld_screen_index.* & 0x40 == 0)
+    if (@import("rando/inverted.zig").homeWorld(vars.overworld_screen_index.* & 0x40 != 0))
         Sprite_InitializeMirrorPortal();
 }
 
@@ -1965,8 +1989,13 @@ fn wideScrollTarget(y: usize) u16 {
 }
 
 pub fn wideCameraOn() bool {
-    // A replay follows inputs played with the 4:3 camera.
-    return config.g_widescreen_camera and config.g_config.extended_aspect_ratio != 0 and !rtl.replaying();
+    // A replay follows inputs played with the 4:3 camera. So does a randomized
+    // file whose logic wants screenwraps and mirror wraps: those are the
+    // camera's own scrolling gone wrong, and its limits, its scroll targets and
+    // the map loads that go with them have to be the game's
+    // (rando/kept_glitches.zig).
+    return config.g_widescreen_camera and config.g_config.extended_aspect_ratio != 0 and !rtl.replaying() and
+        !@import("rando/kept_glitches.zig").screenwraps();
 }
 
 /// Set while a sideways scroll transition runs with the widescreen camera: the
@@ -2380,15 +2409,21 @@ pub export fn LoadOverworldFromDungeon() callconv(.c) void {
     wordPtr(vars.overworld_fixed_color_plusminus).* = 0;
     vars.cur_palace_index_x2.* = 0xff;
     vars.num_memorized_tiles.* = 0;
+    // Randomized: Swamp Palace's water drains on the way out
+    // (rando/bugfixes.zig).
+    @import("rando/bugfixes.zig").swampWaterReset();
 
     const dr = vars.dungeon_room_index.*;
     // Booting outdoors for a picture: where the flute's bird drops Link.
+    // Used once: later trips outdoors go where the game sends them.
     if (preview_boot.bird) |b| {
+        preview_boot.bird = null;
         Overworld_LoadBirdTravelPos(b);
         snapCameraX();
         return;
     }
     if (preview_boot.spot) |sp| {
+        preview_boot.spot = null;
         previewLoadSpot(sp);
         snapCameraX();
         return;
@@ -2536,7 +2571,7 @@ pub export fn Overworld_EnterSpecialArea() callconv(.c) void {
     const i: usize = loPtr(vars.dungeon_room_index).*;
     vars.link_direction_facing.* = kSpExit_Dir()[i];
     vars.incremental_counter_for_vram.* = 0;
-    vars.sprite_graphics_index.* = kSpExit_SprGfx()[i];
+    vars.sprite_graphics_index.* = @import("rando/enemies.zig").specialSpriteGfx(i, kSpExit_SprGfx()[i]);
     vars.aux_tile_theme_index.* = kSpExit_AuxGfx()[i];
     load_gfx.Overworld_LoadPalettes(kSpExit_PalBg()[i], kSpExit_PalSpr()[i]);
 
@@ -2754,6 +2789,8 @@ pub export fn Module08_02_LoadAndAdvance() callconv(.c) void {
 pub export fn Overworld_DrawQuadrantsAndOverlays() callconv(.c) void {
     Overworld_DecompressAndDrawAllQuadrants();
     for (0..16 * 4) |i| vars.dung_bg1[i] = 0xdc4;
+    // Inverted's edits to the area (rando/inverted.zig).
+    @import("rando/inverted.zig").loadNewTiles();
     var pos = vars.ow_entrance_value.*;
     if (pos != 0 and pos != 0xffff) {
         if (pos < 0x8000) {
@@ -2774,7 +2811,8 @@ pub export fn Overworld_DrawQuadrantsAndOverlays() callconv(.c) void {
 }
 
 pub export fn Overworld_HandleOverlaysAndBombDoors() callconv(.c) void {
-    if (vars.overworld_screen_index.* == 0x33) {
+    // Inverted has these rocks in the Dark World instead (rando/inverted.zig).
+    if (@import("rando/inverted.zig").on()) {} else if (vars.overworld_screen_index.* == 0x33) {
         vars.dung_bg2[340] = 0x20f;
     } else if (vars.overworld_screen_index.* == 0x2f) {
         vars.dung_bg2[1497] = 0x20f;
@@ -2826,6 +2864,7 @@ pub export fn TriggerAndFinishMapLoadStripe_X(n_in: c_int) callconv(.c) void {
 pub export fn SomeTileMapChange() callconv(.c) void {
     Overworld_DecompressAndDrawAllQuadrants();
     for (0..64) |i| vars.dung_bg1[i] = 0xdc4;
+    @import("rando/inverted.zig").loadNewTiles();
     Overworld_HandleOverlaysAndBombDoors();
     vars.submodule_index.* +%= 1;
 }
@@ -3490,7 +3529,8 @@ pub export fn Overworld_Memorize_Map16_Change(pos: u16, value: u16) callconv(.c)
 
 pub export fn HandlePegPuzzles(pos: u16) callconv(.c) void {
     if (vars.overworld_screen_index.* == 7) {
-        if (vars.save_ow_event_info[7] & 0x20 != 0)
+        // Inverted counts Turtle Rock's pegs as hit (rando/inverted.zig).
+        if (vars.save_ow_event_info[7] & 0x20 != 0 or @import("rando/inverted.zig").on())
             return;
         if (vars.word_7E04C8.* != 0xffff and
             tables.kLwTurtleRockPegPositions[vars.word_7E04C8.* >> 1] == pos)
@@ -3903,7 +3943,8 @@ pub export fn Overworld_LoadEventOverlay() callconv(.c) void {
             dst[mapXY(31, 28)] = 0xe1f;
             dst[mapXY(32, 28)] = 0xe20;
         },
-        90, 91, 92, 99, 100 => {
+        90, 91, 92, 99, 100 => if (!@import("rando/inverted.zig").on()) {
+            // Inverted's pyramid has no hole (rando/inverted.zig).
             dst[mapXY(30, 7)] = 0xe3f;
             dst[mapXY(31, 7)] = 0xe40;
             dst[mapXY(32, 7)] = 0xe41;
@@ -3981,6 +4022,12 @@ pub export fn Overworld_GetPitDestination() callconv(.c) void {
             break;
         i -= 1;
         if (i < 0) {
+            // Inverted's extra hole into the castle (rando/inverted.zig).
+            if (@import("rando/inverted.zig").extraHole(pos, vars.overworld_area_index.*)) |e| {
+                vars.which_entrance.* = e;
+                vars.byte_7E010F.* = 0;
+                return;
+            }
             vars.savegame_is_darkworld.* = 0;
             // Chris Houlihan's room
             vars.which_entrance.* = 130;
@@ -3993,6 +4040,9 @@ pub export fn Overworld_GetPitDestination() callconv(.c) void {
 }
 
 pub export fn Overworld_UseEntrance() callconv(.c) void {
+    // Inverted: no door's gone into while the mirror bounces Link back
+    // (rando/inverted.zig).
+    if (@import("rando/inverted.zig").blockEntrance()) return;
     const xc: u16 = vars.link_x_coord.* >> 3;
     const yc: u16 = vars.link_y_coord.* +% 7;
     var pos: u16 = ((yc -% vars.overworld_offset_base_y.*) & vars.overworld_offset_mask_y.*) *% 8 +%
@@ -4032,7 +4082,20 @@ pub export fn Overworld_UseEntrance() callconv(.c) void {
                 vars.door_open_closed_counter.* = 0;
                 if (a & 0x20 != 0) {
                     // 0x169
-                    if ((vars.sram_progress_indicator.* & 0xf) >= 3)
+                    // Inverted: the castle's tower door is Ganon's Tower's,
+                    // which opens with its crystals (rando/inverted.zig).
+                    if (@import("rando/inverted.zig").castleDoor()) |door| switch (door) {
+                        .open => {},
+                        .locked => break :after,
+                        .break_seal => {
+                            @import("ancilla.zig").AncillaAdd_GTCutscene();
+                            break :after;
+                        },
+                    } else if (@import("rando/standard.zig").castleDoorLocked()) |locked| {
+                        // Otherwise a randomized file's shut through the
+                        // escape, and open after (rando/standard.zig).
+                        if (locked) break :after;
+                    } else if ((vars.sram_progress_indicator.* & 0xf) >= 3)
                         break :after;
                     vars.door_open_closed_counter.* = 24;
                 }
@@ -4055,7 +4118,9 @@ pub export fn Overworld_UseEntrance() callconv(.c) void {
     if (lx < 0)
         return;
 
-    const eid = kOverworld_Entrance_Id()[@intCast(lx)];
+    // Retro's take-any caves lead into a shop room, which goes by the door
+    // used (rando/retro.zig).
+    const eid = @import("rando/retro.zig").doorEntrance(@intCast(lx), kOverworld_Entrance_Id()[@intCast(lx)]);
     if (vars.follower_dropped.* == 0 and
         (vars.link_pose_for_item.* == 1 or !CanEnterWithTagalong(@as(c_int, eid) - 1)))
     {
@@ -4429,6 +4494,15 @@ pub export fn OpenGargoylesDomain() callconv(.c) void {
 }
 
 pub export fn CreatePyramidHole() callconv(.c) void {
+    // Inverted: Ganon's bat breaks into Hyrule Castle instead (rando/inverted.zig).
+    if (@import("rando/inverted.zig").on()) {
+        for (@import("rando/inverted.zig").kCastleHole) |t| Overworld_DrawMap16_Persist(t.pos, t.tile);
+        wordPtr(vars.sound_effect_ambient).* = 0x3515;
+        vars.save_ow_event_info[0x5b] |= 0x20;
+        vars.sound_effect_2.* = 3;
+        vars.nmi_load_bg_from_vram.* = 1;
+        return;
+    }
     Overworld_DrawMap16_Persist(0x3bc, 0xe3f);
     Overworld_DrawMap16_Persist(0x3be, 0xe40);
     Overworld_DrawMap16_Persist(0x3c0, 0xe41);
@@ -4537,6 +4611,13 @@ pub export fn Overworld_FindMap16VRAMAddress(addr: u16) callconv(.c) u16 {
 }
 
 pub export fn Overworld_AnimateEntrance() callconv(.c) void {
+    // Inverted: the Dark World's entrances don't open from their places in
+    // the Light World (rando/inverted.zig, z3randomizer's
+    // AnimatedEntranceFix).
+    if (@import("rando/inverted.zig").on() and vars.overworld_screen_index.* & 0x40 == 0) {
+        vars.trigger_special_entrance.* = 0;
+        return;
+    }
     const j = vars.trigger_special_entrance.*;
     vars.flag_is_link_immobilized.* = j;
     vars.flag_unk1.* = j;
