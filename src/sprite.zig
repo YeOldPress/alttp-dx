@@ -6,6 +6,7 @@
 //! most of what this file exports.
 const std = @import("std");
 const vars = @import("variables.zig");
+const difficulty = @import("difficulty.zig");
 const tables = @import("sprite_tables.zig");
 const config = @import("config.zig");
 const features = @import("features.zig");
@@ -936,7 +937,7 @@ pub export fn Sprite_SpawnSecret(k: c_int) callconv(.c) void {
     };
     // Under the rupee bow, the arrow refill is a blue rupee (rando/retro.zig).
     const item = @import("rando/retro.zig").arrowDrop(.secret, b - 1, own);
-    if (item == 0)
+    if (item == 0 or (item == difficulty.kHeartSprite and difficulty.noHearts()))
         return;
     var info: SpriteSpawnInfo = undefined;
     const j = Sprite_SpawnDynamically(k, item, &info);
@@ -2479,7 +2480,7 @@ pub export fn Sprite_MiniMoldorm_Recoil(k: c_int) callconv(.c) void {
         return;
     }
 
-    const t: i32 = @as(i32, vars.sprite_health[ki]) - @as(i32, vars.sprite_give_damage[ki]);
+    const t: i32 = @as(i32, vars.sprite_health[ki]) - @as(i32, difficulty.damageDealt(vars.sprite_give_damage[ki]));
     vars.sprite_health[ki] = @truncate(@as(u32, @bitCast(t)));
     vars.sprite_give_damage[ki] = 0;
     if (t > 0)
@@ -3171,6 +3172,12 @@ pub export fn Sprite_DoTheDeath(k: c_int) callconv(.c) void {
                 ForcePrizeDrop(k, prize, prize);
                 return;
             }
+            // Low on health, an easier file gets a heart where the roll
+            // gave nothing. No extra roll, so the game's luck is unchanged.
+            if (difficulty.heartInsteadOfNothing()) {
+                PrepareEnemyDrop(k, difficulty.kHeartSprite);
+                return;
+            }
         }
     }
     vars.sprite_state[ki] = 0;
@@ -3181,7 +3188,14 @@ pub export fn ForcePrizeDrop(k: c_int, prize_in: u8, slot: u8) callconv(.c) void
     const s: usize = slot;
     const prize: usize = (@as(usize, prize_in) * 8) | vars.prizes_arr1[s];
     vars.prizes_arr1[s] = (vars.prizes_arr1[s] +% 1) & 7;
-    PrepareEnemyDrop(k, rando_fx.prizeDrop(tables.kPrizeItems[prize]));
+    const item = rando_fx.prizeDrop(tables.kPrizeItems[prize]);
+    // Hard files get no hearts; the pack's rotation still moves on.
+    if (item == difficulty.kHeartSprite and difficulty.noHearts()) {
+        vars.sprite_state[@intCast(k)] = 0;
+        SpriteDeath_Func4(k);
+        return;
+    }
+    PrepareEnemyDrop(k, item);
 }
 
 pub export fn PrepareEnemyDrop(k: c_int, item: u8) callconv(.c) void {

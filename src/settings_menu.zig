@@ -119,7 +119,7 @@ fn hasSpoilerTab() bool {
 }
 
 fn tabCount() usize {
-    return kTabCount + @intFromBool(hasSpoilerTab());
+    return kTabCount + @intFromBool(hasSpoilerTab() or hasDifficultyTab());
 }
 /// The Power Glove.
 const kControlsIcon = hud.kHudItemGloves[1].v;
@@ -341,6 +341,9 @@ pub fn update() void {
     const pressed_l = vars.filtered_joypad_L.*;
     const held_h = vars.joypad1H_last.*;
 
+    // A new file's difficulty is asked for before anything else.
+    if (g_picker_slot != null) return pickerUpdate(pressed_h, pressed_l, held_h);
+
     // The details box takes any button to put away, B included, so B there
     // means back to the list rather than out of the menu.
     if (g_note_frames > 0) {
@@ -364,7 +367,7 @@ pub fn update() void {
         }
         return;
     }
-    if (pressed_h & kJoypadH_Y != 0 and !onPausePage() and currentTab() < kTabs.len) {
+    if (pressed_h & kJoypadH_Y != 0 and !onPausePage() and (currentTab() < kTabs.len or onDifficultyTab())) {
         g_details = true;
         vars.sound_effect_2.* = 32;
         return;
@@ -387,7 +390,10 @@ pub fn update() void {
     g_tab = currentTab();
     if (g_tab == kControlsTab) return controlsUpdate(step, dirs, pressed_l);
     if (g_tab == kAchievementsTab) return achievementsUpdate(step, dirs);
-    if (g_tab == kSpoilerTab) return spoilerUpdate(step, dirs, pressed_l);
+    if (g_tab == kSpoilerTab) {
+        if (hasSpoilerTab()) return spoilerUpdate(step, dirs, pressed_l);
+        return difficultyUpdate(step, dirs, pressed_l);
+    }
     const count = kTabs[g_tab].count;
     if (step and dirs & kJoypadH_Up != 0) {
         g_row = (g_row + count - 1) % count;
@@ -615,19 +621,24 @@ pub fn drawOver(pixels: [*]u8, pitch: usize, width: usize, height: usize, scale:
     // In the game the menu sits straight over the world, the way the
     // inventory does. The file select screen keeps its darkened backdrop.
     if (g_origin == .file_select) cv.dim();
+    if (g_picker_slot != null) return drawPicker(cv);
     drawTabs(cv);
     if (onPausePage()) {
         drawPause(cv);
     } else {
         g_tab = currentTab();
-        if (g_details)
+        if (g_details and onDifficultyTab())
+            drawDifficultyDetails(cv)
+        else if (g_details)
             drawDetails(cv)
         else if (g_tab == kControlsTab)
             drawControls(cv)
         else if (g_tab == kAchievementsTab)
             drawAchievements(cv)
-        else if (g_tab == kSpoilerTab)
+        else if (g_tab == kSpoilerTab and hasSpoilerTab())
             drawSpoiler(cv)
+        else if (g_tab == kSpoilerTab)
+            drawDifficulty(cv)
         else
             drawList(cv);
     }
@@ -651,8 +662,10 @@ fn drawTabs(cv: gfx.Canvas) void {
             kControlsIcon
         else if (page - offset == kAchievementsTab)
             kAchievementsIcon
+        else if (hasSpoilerTab())
+            kSpoilerIcon
         else
-            kSpoilerIcon;
+            kDifficultyIcon;
         cv.icon(x, 16, icon);
         if (page == g_page and g_frame & 0x10 != 0) drawRing(cv, x, 16);
     }
@@ -778,6 +791,8 @@ fn drawFooter(cv: gfx.Canvas) void {
         "[Up][Down] Choose  [A] Change  [B] Done"
     else if (currentTab() == kAchievementsTab)
         "[Up][Down] Choose  [B] Done"
+    else if (onDifficultyTab())
+        "[Up][Down] Choose  [Left][Right] Change  [Y] Info  [B] Done"
     else if (currentTab() == kSpoilerTab)
         (if (g_spoilers_shown) "[Up][Down] Scroll  [Left][Right] Part  [B] Done" else "[A] Show the spoilers  [B] Done")
     else
@@ -1253,4 +1268,237 @@ test "the pad drawing fits between the title and the list" {
     try testing.expect(kPadArtY - pad_art.kShoulderRise >= 52);
     try testing.expect(kPadArtY + kPadArtH <= 102);
     try testing.expect(kRowsTop + 16 * kControlsVisible <= 46 + 18 * 8 - 8);
+}
+
+// ------------------------------------------------------------- difficulty
+//
+// The file's own difficulty (difficulty.zig): a page of the menu while a file
+// of the normal game is played, and a screen of its own when a file is made.
+// None of it is in zelda3.ini; it's kept in the file.
+
+const difficulty = @import("difficulty.zig");
+
+/// A red potion.
+const kDifficultyIcon = hud.kHudItemBottles[3].v;
+
+/// Difficulty takes the Spoiler Log's place: that page is only for a
+/// randomized file, and difficulty only for the normal game's.
+fn hasDifficultyTab() bool {
+    return g_origin == .game and difficulty.available();
+}
+
+fn onDifficultyTab() bool {
+    return !onPausePage() and currentTab() == kSpoilerTab and hasDifficultyTab();
+}
+
+const DiffRow = struct {
+    label: []const u8,
+    about: []const u8,
+    values: []const []const u8,
+};
+
+const kTakenOrder = [_]difficulty.DamageTaken{ .quarter, .half, .three_quarters, .normal, .one_and_a_half, .double, .quadruple, .one_hit };
+const kDealtOrder = [_]difficulty.DamageDealt{ .half, .three_quarters, .normal, .one_and_a_half, .double };
+const kBlinkOrder = [_]difficulty.Invincibility{ .normal, .one_and_a_half, .double, .triple };
+const kHeartsOrder = [_]difficulty.Hearts{ .none, .normal, .more_when_low };
+const kMagicOrder = [_]difficulty.Magic{ .normal, .half, .free };
+const kPresetOrder = [_]difficulty.Preset{ .easy, .normal, .hard };
+
+const kDiffRows = [_]DiffRow{
+    .{ .label = "Preset", .about = "Easy is for enjoying the adventure, Normal is the game as it was made, and Hard is for those who know Hyrule well. Changing anything below makes it Custom.", .values = &.{ "Easy", "Normal", "Hard" } },
+    .{ .label = "Damage Taken", .about = "How much each hit takes off Link, from a quarter of the original to four times as much, or one hit and he falls.", .values = &.{ "Quarter", "Half", "Three Quarters", "Normal", "One and a Half", "Double", "Quadruple", "One Hit" } },
+    .{ .label = "Damage Dealt", .about = "How hard Link hits. More means enemies and bosses go down in fewer hits.", .values = &.{ "Half", "Three Quarters", "Normal", "One and a Half", "Double" } },
+    .{ .label = "Invincibility", .about = "How long Link blinks after a hit, when nothing can hurt him again.", .values = &.{ "Normal", "One and a Half", "Double", "Triple" } },
+    .{ .label = "Hearts", .about = "More When Low drops a heart, while the low health warning is sounding, where an enemy would have dropped nothing. None keeps hearts from dropping at all.", .values = &.{ "None", "Normal", "More When Low" } },
+    .{ .label = "Pit Falls", .about = "Whether falling into a pit that hurts takes health.", .values = &.{ "Hurt", "Safe" } },
+    .{ .label = "Magic and Ammo", .about = "Half Magic halves what items cost, on top of any magic upgrade. Free uses up no magic, arrows or bombs.", .values = &.{ "Normal", "Half Magic", "Free" } },
+};
+
+fn indexIn(comptime T: type, order: []const T, value: T) usize {
+    for (order, 0..) |o, i| {
+        if (o == value) return i;
+    }
+    return 0;
+}
+
+/// Which of its values a row shows for these rules. The first row is the
+/// preset, which shows Custom when none matches.
+fn diffValue(row: usize, r: difficulty.Rules) []const u8 {
+    return switch (row) {
+        0 => difficulty.Preset.of(r).label(),
+        1 => kDiffRows[1].values[indexIn(difficulty.DamageTaken, &kTakenOrder, r.damage_taken)],
+        2 => kDiffRows[2].values[indexIn(difficulty.DamageDealt, &kDealtOrder, r.damage_dealt)],
+        3 => kDiffRows[3].values[indexIn(difficulty.Invincibility, &kBlinkOrder, r.invincibility)],
+        4 => kDiffRows[4].values[indexIn(difficulty.Hearts, &kHeartsOrder, r.hearts)],
+        5 => kDiffRows[5].values[@intFromBool(r.safe_falls)],
+        6 => kDiffRows[6].values[indexIn(difficulty.Magic, &kMagicOrder, r.magic)],
+        else => "",
+    };
+}
+
+fn stepIn(comptime T: type, order: []const T, value: T, dir: i32) T {
+    const n: i32 = @intCast(order.len);
+    const at: i32 = @intCast(indexIn(T, order, value));
+    return order[@intCast(@mod(at + dir, n))];
+}
+
+/// The rules with one row stepped left or right.
+fn diffStep(row: usize, r: difficulty.Rules, dir: i32) difficulty.Rules {
+    var next = r;
+    switch (row) {
+        0 => {
+            // Custom steps from where Normal is.
+            const cur = difficulty.Preset.of(r);
+            const from: difficulty.Preset = if (cur == .custom) .normal else cur;
+            const p = stepIn(difficulty.Preset, &kPresetOrder, from, if (cur == .custom and dir > 0) 0 else dir);
+            next = p.rules().?;
+            next.assisted = r.assisted;
+        },
+        1 => next.damage_taken = stepIn(difficulty.DamageTaken, &kTakenOrder, r.damage_taken, dir),
+        2 => next.damage_dealt = stepIn(difficulty.DamageDealt, &kDealtOrder, r.damage_dealt, dir),
+        3 => next.invincibility = stepIn(difficulty.Invincibility, &kBlinkOrder, r.invincibility, dir),
+        4 => next.hearts = stepIn(difficulty.Hearts, &kHeartsOrder, r.hearts, dir),
+        5 => next.safe_falls = !r.safe_falls,
+        6 => next.magic = stepIn(difficulty.Magic, &kMagicOrder, r.magic, dir),
+        else => {},
+    }
+    return next;
+}
+
+fn difficultyUpdate(step: bool, dirs: u8, pressed_l: u8) void {
+    const count = kDiffRows.len;
+    if (step and dirs & kJoypadH_Up != 0) {
+        g_row = (g_row + count - 1) % count;
+        vars.sound_effect_2.* = 32;
+    } else if (step and dirs & kJoypadH_Down != 0) {
+        g_row = (g_row + 1) % count;
+        vars.sound_effect_2.* = 32;
+    } else if ((step and dirs & (kJoypadH_Left | kJoypadH_Right) != 0) or pressed_l & kJoypadL_A != 0) {
+        const dir: i32 = if (dirs & kJoypadH_Left != 0) -1 else 1;
+        difficulty.store(diffStep(g_row, difficulty.stored(), dir));
+        vars.sound_effect_1.* = 43;
+    }
+    if (g_row >= count) g_row = 0;
+}
+
+fn drawDifficulty(cv: gfx.Canvas) void {
+    cv.box(8, 46, 30, 18, kFramePalette);
+    _ = cv.text(24, 52, "Difficulty", kTextSelected);
+    const r = difficulty.stored();
+    // Saved with the file, like the rest of it; and said plainly when
+    // achievements are off for it.
+    const note = if (r.easier() or r.assisted) "No achievements" else "Kept when you save";
+    _ = cv.text(222 - gfx.textWidth(note), 52, note, kTextDim);
+    for (kDiffRows, 0..) |row, i| {
+        const y: i32 = 70 + @as(i32, @intCast(i)) * 16;
+        const selected = i == g_row;
+        if (selected) cv.fill(18, y - 1, 212, 16, kRowHighlight);
+        const colors = if (selected) kTextSelected else kTextNormal;
+        _ = cv.text(24, y, row.label, colors);
+        const shown = diffValue(i, r);
+        const w = gfx.textWidth(shown);
+        if (selected) {
+            _ = cv.text(222 - w - 10, y, "[Left]", kTextDim);
+            _ = cv.text(222 - w - 2, y, shown, colors);
+            _ = cv.text(222, y, "[Right]", kTextDim);
+        } else {
+            _ = cv.text(222 - w, y, shown, colors);
+        }
+    }
+}
+
+fn drawDifficultyDetails(cv: gfx.Canvas) void {
+    cv.box(8, 46, 30, 18, kFramePalette);
+    const row = kDiffRows[@min(g_row, kDiffRows.len - 1)];
+    _ = cv.text(24, 52, row.label, kTextSelected);
+    var y: i32 = 72;
+    var lines = WordWrap{ .text = row.about, .width = 208 };
+    while (lines.next()) |line| : (y += 16) {
+        if (y > 166) break;
+        _ = cv.text(24, y, line, kTextNormal);
+    }
+}
+
+// --------------------------------------------- choosing one for a new file
+
+/// The save slot of a file just made, while its difficulty is being chosen.
+var g_picker_slot: ?usize = null;
+var g_picker_row: usize = 1;
+
+const kPickerAbout = [_][]const u8{
+    "Half damage, more hearts and safe pits. No achievements.",
+    "The game as it was made.",
+    "Double damage and no hearts from enemies, grass or pots.",
+};
+
+/// Opens the difficulty screen over the file select screen for the file
+/// just made in `slot`.
+pub fn openDifficultyPicker(slot: usize) void {
+    if (!open(.file_select)) return;
+    g_picker_slot = slot;
+    g_picker_row = 1;
+}
+
+fn pickerUpdate(pressed_h: u8, pressed_l: u8, held_h: u8) void {
+    const dirs = held_h & (kJoypadH_Up | kJoypadH_Down);
+    const step = repeatStep(dirs != 0);
+    if (step and dirs & kJoypadH_Up != 0) {
+        g_picker_row = (g_picker_row + kPresetOrder.len - 1) % kPresetOrder.len;
+        vars.sound_effect_2.* = 32;
+    } else if (step and dirs & kJoypadH_Down != 0) {
+        g_picker_row = (g_picker_row + 1) % kPresetOrder.len;
+        vars.sound_effect_2.* = 32;
+    } else if (pressed_l & kJoypadL_A != 0 or pressed_h & kJoypadH_Start != 0) {
+        const slot = g_picker_slot.?;
+        g_picker_slot = null;
+        @import("select_file.zig").setNewFileDifficulty(slot, kPresetOrder[g_picker_row].rules().?);
+        vars.sound_effect_1.* = 43;
+        close(.continue_game);
+    }
+}
+
+fn pickerLines(i: usize) i32 {
+    var n: i32 = 0;
+    var lines = WordWrap{ .text = kPickerAbout[i], .width = 208 };
+    while (lines.next()) |_| n += 1;
+    return @min(n, 2);
+}
+
+/// A row's height: its name and its lines, with a little room around them.
+fn pickerRowHeight(i: usize) i32 {
+    return 6 + 12 + pickerLines(i) * 11 + 3;
+}
+
+fn drawPicker(cv: gfx.Canvas) void {
+    // The box spans 8 to 248, so everything inside is centered on 128.
+    cv.box(8, 22, 30, 21, kFramePalette);
+    const title = "Choose Your Difficulty";
+    _ = cv.text(128 - @divTrunc(gfx.textWidth(title), 2), 32, title, kTextSelected);
+    // Rows as tall as what's in them, the same gap between each, and the
+    // lot centered in the room under the title.
+    const gap: i32 = 4;
+    var total: i32 = gap * @as(i32, kPresetOrder.len - 1);
+    for (0..kPresetOrder.len) |i| total += pickerRowHeight(i);
+    var y: i32 = 46 + @divTrunc(182 - 46 - total, 2);
+    for (kPresetOrder, 0..) |p, i| {
+        const h = pickerRowHeight(i);
+        defer y += h + gap;
+        const selected = i == g_picker_row;
+        if (selected) cv.fill(16, y, 224, h, kRowHighlight);
+        const name = p.label();
+        _ = cv.text(128 - @divTrunc(gfx.textWidth(name), 2), y + 6, name, if (selected) kTextSelected else kTextNormal);
+        // On the highlight the dim blue would vanish, so it goes white there.
+        const about_colors = if (selected) kTextNormal else kTextDim;
+        var ly: i32 = y + 18;
+        var n: i32 = 0;
+        var lines = WordWrap{ .text = kPickerAbout[i], .width = 208 };
+        while (lines.next()) |line| : (ly += 11) {
+            if (n == 2) break;
+            n += 1;
+            _ = cv.text(128 - @divTrunc(gfx.textWidth(line), 2), ly, line, about_colors);
+        }
+    }
+    cv.band(192, 24, 0x000000);
+    const hint = "[Up][Down] Choose  [A] OK  Change it later in the menu";
+    _ = cv.text(128 - @divTrunc(gfx.textWidth(hint), 2), 198, hint, kTextDim);
 }

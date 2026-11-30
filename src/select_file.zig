@@ -340,7 +340,37 @@ pub fn drawOver(pixels: [*]u8, pitch: usize, width: usize, height: usize, scale:
     const gfx = @import("game_gfx.zig");
     const cv = gfx.Canvas{ .pixels = pixels, .pitch = pitch, .width = width, .height = height, .scale = scale };
     drawRandoFileLabels(cv);
+    drawDifficultyLabels(cv);
     drawPendingSeed(cv);
+}
+
+// ------------------------------------------------------------- difficulty
+
+const difficulty = @import("difficulty.zig");
+
+/// The slot of a file just named, until its difficulty has been asked for.
+var g_new_file_slot: ?usize = null;
+
+/// A new file's difficulty, chosen on the screen that follows naming it.
+pub fn setNewFileDifficulty(slot: usize, r: difficulty.Rules) void {
+    if (slot >= 3) return;
+    const block = sram() + slot * 0x500;
+    difficulty.storeInBlock(block[0..0x500], r);
+    Intro_FixCksum(block);
+    ZeldaWriteSram();
+}
+
+/// Under the name of each file of the normal game that isn't Normal, its
+/// difficulty, where a randomized file shows its seed.
+fn drawDifficultyLabels(cv: @import("game_gfx.zig").Canvas) void {
+    for (0..3) |k| {
+        const block = (sram() + k * 0x500)[0..0x500];
+        if (readWord(block.ptr + 0x3E5) != 0x55AA) continue;
+        if (rando_save.read(block) != null) continue;
+        const preset = difficulty.Preset.of(difficulty.inBlock(block));
+        if (preset == .normal) continue;
+        _ = cv.text(kRandoLabelX, kSelectFile_Draw_Y[k] + kRandoLabelDy, preset.label(), .{ 0x000000, 0xc8b070, 0x000000 });
+    }
 }
 
 /// Under each randomized file's name, its seed and preset, so a seed run
@@ -671,6 +701,12 @@ pub export fn FileSelect_Main() callconv(.c) void { // 8ccebd
     // The settings screen draws over this one and takes the pad while it's up.
     if (settings_menu.isOpen())
         return settings_menu.update();
+
+    // A file was just made: its difficulty comes first.
+    if (g_new_file_slot) |slot| {
+        g_new_file_slot = null;
+        return settings_menu.openDifficultyPicker(slot);
+    }
 
     const a = ((filtered_joypad_L.* & 0xc0) | filtered_joypad_H.*) & 0xfc;
     if (a & 0x2c != 0) {
@@ -1287,7 +1323,11 @@ pub export fn NameFile_DoTheNaming() callconv(.c) void { // 8cda4d
         std.debug.print("Randomizer: file {d} is seed {d}\n", .{ selectfile_R16.* + 1, rando_save.read(srm[0..0x500]).?.seed });
     Intro_FixCksum(srm);
     ZeldaWriteSram();
+    const new_slot: usize = selectfile_R16.*;
     ReturnToFileSelect();
+    // Back on the file select screen, the new file's difficulty is asked
+    // for. Randomizer seeds have settings of their own instead.
+    if (!rando_save.session()) g_new_file_slot = new_slot;
     // In a randomizer run, naming the seed's file starts it.
     if (rando_save.session()) rando_save.auto_pick = true;
     irq_flag.* = 0xff;

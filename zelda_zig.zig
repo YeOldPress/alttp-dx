@@ -19,6 +19,7 @@ comptime {
     _ = @import("src/features.zig");
     _ = @import("src/tagalong.zig");
     _ = @import("src/select_file.zig");
+    _ = @import("src/difficulty.zig");
     _ = @import("src/audio.zig");
     _ = @import("src/zelda_cpu_infra.zig");
     _ = @import("src/main.zig");

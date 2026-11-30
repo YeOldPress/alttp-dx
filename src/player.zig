@@ -3,6 +3,7 @@
 //! pits, and the camera/door handling that follows his position.
 const std = @import("std");
 const vars = @import("variables.zig");
+const difficulty = @import("difficulty.zig");
 const tables = @import("player_tables.zig");
 const features = @import("features.zig");
 const misc = @import("misc.zig");
@@ -380,7 +381,7 @@ pub export fn Link_ControlHandler() callconv(.c) void {
             vars.link_incapacitated_timer.* = 0;
         } else {
             if (vars.link_disable_sprite_damage.* == 0) {
-                const dmg = vars.link_give_damage.*;
+                const dmg = difficulty.damageTaken(vars.link_give_damage.*, vars.link_health_current.*);
                 vars.link_give_damage.* = 0;
                 if (vars.ancilla_type[0] == 5 and vars.player_handler_timer.* == 0 and
                     vars.link_delay_timer_spin_attack.* != 0)
@@ -389,7 +390,7 @@ pub export fn Link_ControlHandler() callconv(.c) void {
                     vars.flag_for_boomerang_in_place.* = 0;
                 }
                 if (vars.countdown_for_blink.* == 0)
-                    vars.countdown_for_blink.* = 58;
+                    vars.countdown_for_blink.* = difficulty.blinkFrames(58);
                 _ = misc.Ancilla_Sfx2_Near(38);
                 vars.number_of_times_hurt_by_sprites.* +%= 1;
                 var new_dmg = vars.link_health_current.* -% dmg;
@@ -1992,7 +1993,7 @@ pub export fn HandleLayerOfDestination() callconv(.c) void {
 
 pub export fn DungeonPitDoDamage() callconv(.c) void {
     vars.submodule_index.* = 20;
-    vars.link_health_current.* -%= 8;
+    vars.link_health_current.* -%= difficulty.pitDamage(vars.link_health_current.*);
     if (vars.link_health_current.* >= 0xa8)
         vars.link_health_current.* = 0;
 }
@@ -2954,7 +2955,8 @@ pub export fn LinkItem_Bow() callconv(.c) void {
             vars.link_num_arrows.* +%= 2;
         }
         if (vars.archery_game_out_of_arrows.* == 0 and vars.link_num_arrows.* != 0) {
-            vars.link_num_arrows.* -%= 1;
+            if (!difficulty.freeAmmo() or vars.is_archer_or_shovel_game.* != 0)
+                vars.link_num_arrows.* -%= 1;
             if (vars.link_num_arrows.* == 0)
                 hud.Hud_RefreshIcon();
         } else {
@@ -4189,8 +4191,10 @@ pub export fn CheckYButtonPress() callconv(.c) bool {
 }
 
 pub export fn LinkCheckMagicCost(x: u8) callconv(.c) bool {
-    const cost = tables.kLinkItem_MagicCosts[x *% 3 +% vars.link_magic_consumption.*];
+    const cost = difficulty.magicCost(tables.kLinkItem_MagicCosts[x *% 3 +% vars.link_magic_consumption.*]);
     var a = vars.link_magic_power.*;
+    // Free magic works with an empty meter too.
+    if (cost == 0) return true;
     if (a != 0 and blk: {
         a -%= cost;
         break :blk a < 0x80;
@@ -6528,7 +6532,7 @@ pub export fn TileDetect_MainHandler(item: u8) callconv(.c) void {
     }
 
     if ((vars.bitfield_spike_cactus_tiles.* & 0x10) != 0 and vars.countdown_for_blink.* == 0)
-        vars.countdown_for_blink.* = 58;
+        vars.countdown_for_blink.* = difficulty.blinkFrames(58);
 }
 
 pub export fn Link_PermissionForSloshSounds() callconv(.c) bool {

@@ -3,6 +3,7 @@
 //! routines are declared at the temporary ABI boundary below and still linked.
 const std = @import("std");
 const vars = @import("variables.zig");
+const difficulty = @import("difficulty.zig");
 const tables = @import("ancilla_tables.zig");
 const features = @import("features.zig");
 const config = @import("config.zig");
@@ -1841,7 +1842,7 @@ pub export fn Bomb_CheckSpriteAndPlayerDamage(k: c_int) callconv(.c) void {
     vars.link_actual_vel_z_copy.* = vars.link_actual_vel_z.*;
     vars.link_incapacitated_timer.* = tables.kBomb_Dmg_Delay[j];
     vars.link_auxiliary_state.* = 1;
-    vars.countdown_for_blink.* = 58;
+    vars.countdown_for_blink.* = difficulty.blinkFrames(58);
     if (vars.dung_savegame_state_bits.* & 0x8000 == 0)
         vars.link_give_damage.* = tables.kBomb_Dmg_ToLink[vars.link_armor.*];
 }
@@ -3836,7 +3837,7 @@ pub export fn AncillaAdd_Bomb(a: u8, limit: u8) callconv(.c) void {
         vars.ancilla_type[k] = 0;
         return;
     }
-    vars.link_item_bombs.* -= 1;
+    if (!difficulty.freeAmmo()) vars.link_item_bombs.* -= 1;
     if (vars.link_item_bombs.* == 0) hud.Hud_RefreshIcon();
     vars.ancilla_R[k] = 0;
     vars.ancilla_step[k] = 0;

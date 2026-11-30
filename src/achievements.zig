@@ -188,7 +188,9 @@ pub fn afterFrame() void {
         g_room = null;
         return;
     }
-    if (g_assisted) return;
+    // Cheats, or a file on easier settings than the original's (now or
+    // ever: difficulty.zig keeps that in the file).
+    if (g_assisted or @import("difficulty.zig").blocksAchievements()) return;
 
     watchBossRoom(module);
     var it = g_happened.iterator();

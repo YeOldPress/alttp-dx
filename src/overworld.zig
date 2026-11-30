@@ -633,7 +633,7 @@ pub export fn MirrorWarp_BuildDewavingHDMATable() callconv(.c) void {
 pub export fn TakeDamageFromPit() callconv(.c) void {
     vars.link_visibility_status.* = 12;
     vars.submodule_index.* = if (vars.player_is_indoors.* != 0) 20 else 42;
-    vars.link_health_current.* -%= 8;
+    vars.link_health_current.* -%= @import("difficulty.zig").pitDamage(vars.link_health_current.*);
     if (vars.link_health_current.* >= 0xa8)
         vars.link_health_current.* = 0;
 }
