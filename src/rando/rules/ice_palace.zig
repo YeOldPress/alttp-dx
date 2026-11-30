@@ -27,10 +27,8 @@ fn pastSpikeRoom(w: *const r.World, it: *const r.Items) bool {
 }
 
 fn spikeRoom(w: *const r.World, it: *const r.Items) bool {
-    // VT also lets a ShopKey (retro mode's shop keys) through; there are
-    // none here.
-    return it.has(.hookshot) or
-        (it.hasN(.key_d5, 1) and
+    return (it.has(.hookshot) or it.has(.shop_key)) or
+        (it.has(.key_d5) and
             (w.hasItemAt(.ice_palace_spike_room, .big_key_d5) or
                 w.hasItemAt(.ice_palace_big_key_chest, .big_key_d5) or
                 w.hasItemAt(.ice_palace_map_chest, .big_key_d5)));
@@ -54,12 +52,12 @@ fn boss(w: *const r.World, it: *const r.Items) bool {
     const basic = w.cfg.item_placement == .basic;
     return enter(w, it) and
         it.has(.hammer) and it.canLiftRocks() and
-        r.canBeat(.kholdstare, w, it) and
+        r.canBeat(w.boss(.ice_palace), w, it) and
         it.has(.big_key_d5) and
         ((!basic and ((it.has(.cane_of_somaria) and it.has(.key_d5)) or it.hasN(.key_d5, 2))) or
             (basic and it.hasN(.key_d5, 2))) and
-        (!w.cfg.wild_compasses or it.has(.compass_d5) or w.hasItemAt(.ice_palace_boss, .compass_d5)) and
-        (!w.cfg.wild_maps or it.has(.map_d5) or w.hasItemAt(.ice_palace_boss, .map_d5));
+        (!w.cfg.wildCompasses() or it.has(.compass_d5) or w.hasItemAt(.ice_palace_boss, .compass_d5)) and
+        (!w.cfg.wildMaps() or it.has(.map_d5) or w.hasItemAt(.ice_palace_boss, .map_d5));
 }
 
 fn bossFill(w: *const r.World, item: r.Item, it: *const r.Items) bool {
@@ -77,12 +75,22 @@ fn bossAlways(w: *const r.World, item: r.Item, it: *const r.Items) bool {
 }
 
 fn enter(w: *const r.World, it: *const r.Items) bool {
-    // VT's glitched routes are left out: no glitches. (Its whole South Dark
-    // World route needs a mirror wrap, a transition wrap or a clip.)
     return it.has(.rescue_zelda) and
         (w.cfg.item_placement != .basic or
             ((w.cfg.swordless() or it.hasSword(2)) and it.hasHealth(12) and
                 (it.hasBottle(2) or it.hasArmor(1)))) and
-        it.canMeltThings() and
-        it.has(.moon_pearl) and it.has(.flippers) and it.canLiftDarkRocks();
+        (it.canMeltThings() or w.cfg.canOneFrameClipUW()) and
+        (((it.has(.moon_pearl) or w.cfg.canDungeonRevive()) and
+            (it.has(.flippers) or w.cfg.canFakeFlipper()) and
+            it.canLiftDarkRocks()) or
+            (w.canEnter(.south_dark_world, it) and
+                ((it.pearlOrOWYBA(w.cfg) and
+                    ((w.cfg.canMirrorWrap() and it.has(.magic_mirror) and
+                        ((w.cfg.canBootsClip() and it.has(.pegasus_boots)) or
+                            (w.cfg.canSuperSpeed() and it.canSpinSpeed()))) or
+                        (it.has(.flippers) and w.cfg.canTransitionWrapped() and
+                            ((w.cfg.canBootsClip() and it.has(.pegasus_boots)) or
+                                w.cfg.canOneFrameClipOW())))) or
+                    (w.cfg.canOneFrameClipOW() and
+                        w.cfg.canMirrorWrap() and it.has(.magic_mirror)))));
 }

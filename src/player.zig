@@ -16,6 +16,8 @@ const player_oam = @import("player_oam.zig");
 const rtl = @import("zelda_rtl.zig");
 const rando_game = @import("rando/game.zig");
 const rando_minigames = @import("rando/minigames.zig");
+const rando_fx = @import("rando/functionality.zig");
+const rando_kept = @import("rando/kept_glitches.zig");
 
 const g_ram = &vars.g_ram;
 const OamEnt = vars.OamEnt;
@@ -363,6 +365,8 @@ pub export fn Link_Main() callconv(.c) void {
     vars.link_x_coord_prev.* = vars.link_x_coord.*;
     vars.link_y_coord_prev.* = vars.link_y_coord.*;
     vars.flag_unk1.* = 0;
+    // Silver arrows kept for Ganon come off anywhere else.
+    if (rando_game.active() and rando_fx.checkSilvers()) hud.Hud_RefreshIcon();
     if (vars.flag_is_link_immobilized.* == 0)
         Link_ControlHandler();
     HandleSomariaAndGraves();
@@ -480,9 +484,12 @@ pub export fn PlayerHandler_00_Ground_3() callconv(.c) void {
             // Ensure we're not handling potions. Things further down don't assume
             // this and change the module indexes randomly. This also fixes a bug
             // where bombos, ether, quake get aborted if you use spin attack at the
-            // same time.
+            // same time. A randomized file whose logic wants the overworld YBA
+            // keeps the potion's half of it out: that glitch is a potion drunk
+            // on the frame Link walks into a transition (rando/kept_glitches.zig).
             if ((features.enhanced_features0.* & features.kFeatures0_MiscBugFixes) != 0 and
-                ((vars.main_module_index.* == 14 and vars.submodule_index.* != 2) or
+                ((vars.main_module_index.* == 14 and vars.submodule_index.* != 2 and
+                    !rando_kept.overworldYBA()) or
                     vars.link_player_handler_state.* == kPlayerState_Bombos or
                     vars.link_player_handler_state.* == kPlayerState_Ether or
                     vars.link_player_handler_state.* == kPlayerState_Quake))
@@ -1620,7 +1627,7 @@ pub export fn LinkState_Dashing() callconv(.c) void {
 
     var want_stop_dash = false;
 
-    if (features.enhanced_features0.* & features.kFeatures0_TurnWhileDashing != 0) {
+    if (features.turnWhileDashing()) {
         if (vars.joypad1L_last.* & kJoypadL_A == 0) {
             vars.link_countdown_for_dash.* = 0x11;
             want_stop_dash = true;
@@ -1648,7 +1655,7 @@ pub export fn LinkState_Dashing() callconv(.c) void {
     }
 
     if (vars.link_speed_setting.* == 0 and
-        features.enhanced_features0.* & features.kFeatures0_TurnWhileDashing != 0)
+        features.turnWhileDashing())
         vars.link_speed_setting.* = 16;
 
     var dir: u8 = @truncate(vars.force_move_any_direction.* & 0xf);
@@ -1781,8 +1788,10 @@ pub export fn LinkState_Pits() callconv(.c) void {
     TileDetect_MainHandler(4);
     if (vars.tiledetect_pit_tile.* & 1 == 0) {
         // Reset player_near_pit_state if we're no longer near a hole. This fixes
-        // a bug where you could walk on water.
-        if (features.enhanced_features0.* & features.kFeatures0_MiscBugFixes != 0)
+        // a bug where you could walk on water. That's the Water Walk, which a
+        // randomized file's glitched logic counts on (rando/kept_glitches.zig).
+        if (features.enhanced_features0.* & features.kFeatures0_MiscBugFixes != 0 and
+            !rando_kept.waterWalk())
             vars.player_near_pit_state.* = 0;
 
         if (vars.link_is_running.* != 0) {
@@ -1955,9 +1964,13 @@ fn pitsPreamble() bool {
         return true; // goto aux_state
     // If you use a turbo controller to perfectly spam the dash button, the check
     // for Link being in a hole is endlessly skipped and you can levitate across
-    // chasms. Fix by ensuring the dash button is held before dashing.
+    // chasms. Fix by ensuring the dash button is held before dashing. A
+    // randomized file whose logic has the Water Walk keeps the game's way, as
+    // alttpr.com's ROM does: letting go of A in the pull is one way to arm it
+    // (rando/kept_glitches.zig).
     if (vars.link_countdown_for_dash.* != 0 and
         (features.enhanced_features0.* & features.kFeatures0_MiscBugFixes == 0 or
+            rando_kept.waterWalk() or
             vars.joypad1L_last.* & kJoypadL_A != 0))
     {
         LinkState_Dashing();
@@ -2005,8 +2018,10 @@ pub export fn HandleDungeonLandingFromPit() callconv(.c) void {
             return;
     }
     // exploration glitch could also be armed without quitting by jumping off a
-    // dungeon ledge into an access pit
-    if (features.enhanced_features0.* & features.kFeatures0_MiscBugFixes != 0)
+    // dungeon ledge into an access pit. z3randomizer leaves the exploration
+    // glitch in for its glitched logics (rando/kept_glitches.zig).
+    if (features.enhanced_features0.* & features.kFeatures0_MiscBugFixes != 0 and
+        !rando_kept.explorationGlitch())
         vars.about_to_jump_off_ledge.* = 0;
 
     vars.link_y_coord.* = vars.tiledetect_which_y_pos[0];
@@ -2916,7 +2931,18 @@ pub export fn LinkItem_Bow() callconv(.c) void {
     }
 
     const obj = AncillaAdd_Arrow(9, vars.link_direction_facing.*, 2, vars.link_x_coord.*, vars.link_y_coord.*);
-    if (obj >= 0) {
+    const rando_retro = @import("rando/retro.zig");
+    if (obj >= 0 and rando_retro.rupeeBow()) {
+        // Retro's rupee bow: the shot costs rupees, and the quiver stays
+        // (rando/retro.zig).
+        const free = vars.archery_game_arrows_left.* != 0;
+        if (free) vars.archery_game_arrows_left.* -%= 1;
+        const archery = vars.dungeon_room_index.* == 0x111 and vars.player_is_indoors.* != 0;
+        if (!rando_retro.payForArrow(archery, vars.archery_game_out_of_arrows.* == 0, free)) {
+            vars.ancilla_type[@intCast(obj)] = 0;
+            _ = misc.Ancilla_Sfx2_Near(60);
+        }
+    } else if (obj >= 0) {
         if (vars.archery_game_arrows_left.* != 0) {
             vars.archery_game_arrows_left.* -%= 1;
             vars.link_num_arrows.* +%= 2;
@@ -3204,8 +3230,15 @@ pub export fn LinkItem_Flute() callconv(.c) void {
     if (!CheckYButtonPress())
         return;
     vars.flute_countdown.* = 128;
+    // Inverted: the weathervane's in the Light World, where the flute's
+    // bird doesn't fly (rando/inverted.zig).
+    if (@import("rando/inverted.zig").weathervane()) {
+        vars.submodule_index.* = 45;
+        AncillaAdd_ExplodingWeatherVane(55, 0);
+        return;
+    }
     _ = misc.Ancilla_Sfx2_Near(19);
-    if (vars.player_is_indoors.* != 0 or (vars.overworld_screen_index.* & 0x40) != 0 or
+    if (vars.player_is_indoors.* != 0 or !@import("rando/inverted.zig").homeWorld((vars.overworld_screen_index.* & 0x40) != 0) or
         vars.main_module_index.* == 11)
         return;
     var i: isize = 4;
@@ -3245,7 +3278,7 @@ pub export fn LinkItem_Book() callconv(.c) void {
 inline fn medallionBlocked() bool {
     return vars.is_standing_in_doorway.* != 0 or vars.flag_block_link_menu.* != 0 or
         (vars.dung_savegame_state_bits.* & 0x8000) != 0 or
-        ((vars.link_sword_type.* +% 1) & ~@as(u8, 1)) == 0 or
+        ((rando_fx.medallionSword(vars.link_sword_type.*) +% 1) & ~@as(u8, 1)) == 0 or
         (vars.follower_dropped.* != 0 and vars.follower_indicator.* == 13);
 }
 
@@ -3537,7 +3570,10 @@ pub export fn LinkItem_Mirror() callconv(.c) void {
     if (vars.is_standing_in_doorway.* != 0 or
         (vars.cheatWalkThroughWalls.* == 0 and
             (features.enhanced_features0.* & features.kFeatures0_MirrorToDarkworld) == 0 and
-            vars.player_is_indoors.* == 0 and (vars.overworld_screen_index.* & 0x40) == 0))
+            vars.player_is_indoors.* == 0 and
+            // Of no use outdoors in Link's home world (the Dark World in
+            // Inverted, rando/inverted.zig).
+            @import("rando/inverted.zig").homeWorld((vars.overworld_screen_index.* & 0x40) != 0)))
     {
         _ = misc.Ancilla_Sfx2_Near(60);
         return;
@@ -3557,7 +3593,8 @@ pub export fn DoSwordInteractionWithTiles_Mirror() callconv(.c) void {
         }
     } else if (vars.main_module_index.* != 11) {
         vars.last_light_vs_dark_world.* = @truncate(vars.overworld_screen_index.* & 0x40);
-        if (vars.last_light_vs_dark_world.* != 0) {
+        // The portal back waits in Link's home world.
+        if (!@import("rando/inverted.zig").homeWorld(vars.last_light_vs_dark_world.* != 0)) {
             vars.bird_travel_y_lo[15] = @truncate(vars.link_y_coord.*);
             vars.bird_travel_y_hi[15] = @truncate(vars.link_y_coord.* >> 8);
             vars.bird_travel_x_lo[15] = @truncate(vars.link_x_coord.*);
@@ -3580,7 +3617,9 @@ pub export fn LinkState_CrossingWorlds() callconv(.c) void {
     // `goto do_mirror` is reached from two places.
     const t: u8 = @truncate(vars.R12.* | vars.R14.*);
     var do_mirror = (vars.overworld_screen_index.* & 0x40) != vars.last_light_vs_dark_world.* and
-        (t & 0xc) != 0 and BitSum4(t) >= 2;
+        (((t & 0xc) != 0 and BitSum4(t) >= 2) or
+            // Inverted's spots that would leave Link stuck (rando/inverted.zig).
+            @import("rando/inverted.zig").forceMirrorBonk());
 
     if (!do_mirror and BitSum4(@truncate(vars.tiledetect_deepwater.*)) >= 2) {
         if (vars.link_item_flippers.* != 0) {
@@ -3628,7 +3667,7 @@ pub export fn LinkState_CrossingWorlds() callconv(.c) void {
         vars.num_memorized_tiles.* = 0;
 
     vars.link_player_handler_state.* =
-        if (vars.link_item_moon_pearl.* != 0 or (vars.overworld_screen_index.* & 0x40) == 0)
+        if (vars.link_item_moon_pearl.* != 0 or @import("rando/inverted.zig").homeWorld((vars.overworld_screen_index.* & 0x40) != 0))
             kPlayerState_Ground
         else
             kPlayerState_PermaBunny;
@@ -3881,7 +3920,7 @@ pub export fn LinkItem_Cape() callconv(.c) void {
         }
         vars.player_handler_timer.* = 0;
         vars.link_cape_mode.* = 1;
-        vars.cape_decrement_counter.* = tables.kCapeDepletionTimers[vars.link_magic_consumption.*];
+        vars.cape_decrement_counter.* = rando_fx.capeTimer(&tables.kCapeDepletionTimers, vars.link_magic_consumption.*, false);
         vars.link_bunny_transform_timer.* = 20;
         AncillaAdd_CapePoof(35, 4);
         _ = misc.Ancilla_Sfx2_Near(20);
@@ -3891,7 +3930,7 @@ pub export fn LinkItem_Cape() callconv(.c) void {
         vars.link_direction.* &= ~@as(u8, 0xf);
         vars.cape_decrement_counter.* -%= 1;
         if (vars.cape_decrement_counter.* == 0) {
-            vars.cape_decrement_counter.* = tables.kCapeDepletionTimers[vars.link_magic_consumption.*];
+            vars.cape_decrement_counter.* = rando_fx.capeTimer(&tables.kCapeDepletionTimers, vars.link_magic_consumption.*, true);
             // Avoid magic underflow if an anti-fairy consumes magic.
             const guarded = vars.link_magic_power.* == 0 and
                 (features.enhanced_features0.* & features.kFeatures0_MiscBugFixes) != 0;
@@ -3953,7 +3992,7 @@ pub export fn Player_CheckHandleCapeStuff() callconv(.c) void {
             vars.cape_decrement_counter.* -%= 1;
             if (vars.cape_decrement_counter.* != 0)
                 return;
-            vars.cape_decrement_counter.* = tables.kCapeDepletionTimers[vars.link_magic_consumption.*];
+            vars.cape_decrement_counter.* = rando_fx.capeTimer(&tables.kCapeDepletionTimers, vars.link_magic_consumption.*, true);
             if (vars.link_magic_power.* == 0) return;
             vars.link_magic_power.* -%= 1;
             if (vars.link_magic_power.* != 0) return;
@@ -5068,7 +5107,7 @@ pub export fn StartMovementCollisionChecks_Y_HandleIndoors() callconv(.c) void {
                     if (vars.tiledetect_inroom_staircase.* & 0x70 != 0) 16 else 8;
                 vars.main_module_index.* = 7;
                 Link_CancelDash();
-            } else if (features.enhanced_features0.* & features.kFeatures0_TurnWhileDashing != 0) {
+            } else if (features.turnWhileDashing()) {
                 // avoid weirdness in stairs
                 Link_CancelDash();
             }
@@ -6167,11 +6206,14 @@ pub export fn StartMovementCollisionChecks_X_HandleOutdoors() callconv(.c) void 
     // If force facing down (hold B button), while turboing on the Run key, we'll never
     // reach FlagMovingIntoSlopes_X causing a Dash Buffering glitch.
     // Fix by always calling it, not sure why you wouldn't always want to call it.
+    // A randomized file whose logic dashes through walls (boots clips, super
+    // speed) keeps the game's skip (rando/kept_glitches.zig).
     if ((vars.R14.* & 2) == 0 and (vars.R12.* & 5) != 0) {
         const skip_check = vars.link_is_running.* != 0 and
             (vars.link_direction_facing.* & 4) == 0;
         if (!skip_check or
-            (features.enhanced_features0.* & features.kFeatures0_MiscBugFixes) != 0)
+            ((features.enhanced_features0.* & features.kFeatures0_MiscBugFixes) != 0 and
+                !rando_kept.dashCollision()))
         {
             FlagMovingIntoSlopes_X();
             if ((vars.link_moving_against_diag_tile.* & 0xf) != 0)
@@ -6638,7 +6680,11 @@ pub export fn FlagMovingIntoSlopes_Y() callconv(.c) void {
     if (vars.tiledetect_diagonal_tile.* & 5 != 0) {
         var ym: i32 = @intCast(vars.tiledetect_which_y_pos[0] & 7);
 
-        if (features.enhanced_features0.* & features.kFeatures0_MiscBugFixes != 0) {
+        // The game's slide, up to 15 pixels, stays in a randomized file whose
+        // logic dashes through walls (rando/kept_glitches.zig).
+        if (features.enhanced_features0.* & features.kFeatures0_MiscBugFixes != 0 and
+            !rando_kept.dashCollision())
+        {
             if (vars.tiledetect_diag_state.* & 2 != 0) {
                 ym = -ym;
             } else {
@@ -7407,8 +7453,10 @@ pub export fn Link_Initialize() callconv(.c) void {
 
     if (features.enhanced_features0.* & features.kFeatures0_MiscBugFixes != 0) {
         // If you quit while jumping from a ledge and get hit on a platform you can
-        // go under solid layers
-        vars.about_to_jump_off_ledge.* = 0;
+        // go under solid layers. z3randomizer leaves this exploration glitch in
+        // for its glitched logics (rando/kept_glitches.zig).
+        if (!rando_kept.explorationGlitch())
+            vars.about_to_jump_off_ledge.* = 0;
 
         // If you use the mirror near a moveable statue you can pull thin air and
         // glitch the camera
@@ -7427,8 +7475,11 @@ pub export fn Link_Initialize() callconv(.c) void {
         vars.bg1_y_offset.* = 0;
 
         // bugfix: if you die in a dungeon as a permabunny and continue, you revert
-        // back to link
-        if (vars.link_item_moon_pearl.* == 0 and vars.savegame_is_darkworld.* != 0) {
+        // back to link. That's the dungeon bunny revival, which a randomized
+        // file's glitched logic counts on (rando/kept_glitches.zig).
+        if (vars.link_item_moon_pearl.* == 0 and !@import("rando/inverted.zig").homeWorld(vars.savegame_is_darkworld.* != 0) and
+            !rando_kept.dungeonRevive())
+        {
             vars.link_player_handler_state.* = kPlayerState_PermaBunny;
             vars.link_is_bunny.* = 1;
             vars.link_is_bunny_mirror.* = 1;

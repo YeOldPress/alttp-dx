@@ -19,6 +19,7 @@ const pad_names = @import("pad_names.zig");
 const menu_window = @import("menu_window.zig");
 const menu_news = @import("menu_news.zig");
 const menu_rando = @import("menu_rando.zig");
+const menu_rando_saves = @import("menu_rando_saves.zig");
 const rando_save = @import("rando/save.zig");
 const setting_previews = @import("setting_previews.zig");
 const release_notes = @import("release_notes");
@@ -31,7 +32,6 @@ const asset_all = @import("asset_all.zig");
 const c = @import("sdl.zig").c;
 const kit = @import("menu_kit.zig");
 const ui = @import("tools_draw.zig");
-const seed_info = @import("seed_info.zig");
 const config = @import("config.zig");
 const controls = @import("controls.zig");
 const pad_art = @import("pad_art.zig");
@@ -229,28 +229,25 @@ pub const kSettings = [_]Setting{
     .{ .section = "Features", .key = "DiggingGamePity", .label = "Digging Game Pity", .note = "HEART PIECE GUARANTEED AFTER 250 DIGS", .kind = .toggle },
     .{ .section = "Features", .key = "ContinueFromDungeon", .label = "Continue From Dungeon", .kind = .toggle },
 
-    // The ALTTPR.COM page, not the lists above: a seed gets its own
-    // choices, so trying widescreen on one leaves the normal game alone.
-    .{ .section = kSectionMark, .key = "", .label = "RANDOMIZER", .kind = .text },
-    .{ .section = "Randomizer", .key = "Widescreen", .label = "Widescreen", .note = "EXPERIMENTAL - CAN CAUSE ISSUES", .kind = .{ .choice = .{
-        .values = &.{ "4:3", "16:9", "16:10", "18:9" },
-        .labels = &.{ "Off", "16:9", "16:10", "18:9" },
-    } } },
-    .{ .section = "Randomizer", .key = "Rumble", .label = "Rumble", .kind = .{ .number = .{ .min = 0, .max = 100, .step = 10, .suffix = "%" } } },
-    .{ .section = "Randomizer", .key = "MSUGamePath", .label = "MSU-1 Audio", .note = "PLAYS THE GAME'S MSU PACK (MSUPATH)", .kind = .toggle },
-
+    // The built-in randomizer's tracker, not the lists above: its own pages
+    // (New Seed's and Continue's Tracker Settings, and the full-screen
+    // tracker's) show these.
     .{ .section = kSectionMark, .key = "", .label = "TRACKER", .kind = .text },
     .{ .section = "Randomizer", .key = "Tracker", .label = "Placement", .note = "T SWITCHES THIS WHILE PLAYING", .kind = .{ .choice = .{
-        .values = &.{ "panel", "overlay", "window", "off" },
-        .labels = &.{ "Beside Game", "Over Game", "Own Window", "Off" },
+        .values = &.{ "overlay", "window", "off" },
+        .labels = &.{ "Over Game", "Own Window", "Off" },
     } } },
-    .{ .section = "Randomizer", .key = "TrackerSize", .label = "Layout", .note = "LARGE HAS BIGGER MAPS AND A TABLE", .kind = .{ .choice = .{
-        .values = &.{ "large", "compact" },
-        .labels = &.{ "Large", "Compact" },
+    .{ .section = "Randomizer", .key = "TrackerSize", .label = "Overlay Layout", .note = "THE LAYOUT OVER THE GAME", .kind = .{ .choice = .{
+        .values = &.{ "large", "compact", "big" },
+        .labels = &.{ "Large", "Compact", "Big" },
     } } },
-    .{ .section = "Randomizer", .key = "TrackerSide", .label = "Panel Side", .kind = .{ .choice = .{
-        .values = &.{ "right", "left" },
-        .labels = &.{ "Right", "Left" },
+    .{ .section = "Randomizer", .key = "TrackerWindowSize", .label = "Window Layout", .note = "THE LAYOUT IN ITS OWN WINDOW", .kind = .{ .choice = .{
+        .values = &.{ "big", "large", "compact" },
+        .labels = &.{ "Big", "Large", "Compact" },
+    } } },
+    .{ .section = "Randomizer", .key = "TrackerButton", .label = "Full-Screen Trigger", .note = "PAUSES THE GAME", .kind = .{ .choice = .{
+        .values = &.{ "r2", "l2", "off" },
+        .labels = &.{ "R2", "L2", "Off" },
     } } },
     .{ .section = "Randomizer", .key = "TrackerItems", .label = "Show Items", .kind = .toggle },
     .{ .section = "Randomizer", .key = "TrackerDungeons", .label = "Show Dungeons", .kind = .toggle },
@@ -297,6 +294,7 @@ pub const kSettings = [_]Setting{
         .labels = &.{ "Small", "Large" },
     } } },
     .{ .section = "Randomizer", .key = "TrackerLegend", .label = "Map Legend", .kind = .toggle },
+    .{ .section = "Randomizer", .key = "TrackerLogic", .label = "Logic Colors", .note = "GREEN, AMBER, RED FOR WHAT'S IN LOGIC", .kind = .toggle },
 
     // The button mapping, edited on the in-game settings' Controls tab: each
     // is the twelve SNES buttons' keys in one line, Up, Down, Left, Right,
@@ -727,7 +725,29 @@ pub fn describe(s: Setting) []const u8 {
         .{ "DisableFrameDelay", "Skip the wait the game does between frames. Only worth it on a display running at exactly 60 hertz." },
         .{ "Language", "The language the game's text is in. Anything but English has to be built into the assets first, on the Languages page in Tools. One that isn't there plays in English. Takes effect the next time the game starts." },
         .{ "Rumble", "How hard the controller shakes when Link is hurt, bombs go off, bosses fall and the screen shakes. 0 turns it off." },
-        .{ "Tracker", "Where the item tracker goes when playing a randomizer seed. Beside the game, over it, in its own window, or nowhere. T switches while playing." },
+        .{ "Tracker", "Where the item tracker goes when playing a randomizer seed: over the game, in its own window beside it, or nowhere. T switches while playing. The Full-Screen Trigger brings it up over everything too." },
+        .{ "TrackerSize", "The layout of the tracker over the game, which leaves the maps out. Large has the items and dungeons one over the other. Compact squeezes them into less room. Big puts them side by side, wide and short." },
+        .{ "TrackerWindowSize", "The layout the tracker uses in a window of its own. The window can be made any size, and the tracker's drawn sharp at whatever whole size fits." },
+        .{ "TrackerButton", "While you play a randomizer seed, this controller trigger brings the tracker up over the whole picture and pauses the game. The d-pad moves between markers and dungeons, A marks a spot done or guesses a prize or medallion, Y clears that, X opens these settings, and the trigger or B goes back to the game. The SNES pad has no triggers, so the game loses nothing to it." },
+        .{ "TrackerItems", "The inventory: everything Link can find, dim until it's found, with levels and counts in the corner." },
+        .{ "TrackerDungeons", "A tile for each dungeon with its prize, keys, big key, map, compass, the checks left and its boss." },
+        .{ "TrackerMaps", "The Light and Dark World maps with a marker on every check, both or just the one Link's in." },
+        .{ "TrackerNames", "Dungeon names in full, or as the short names the community uses: EP, DP, ToH and so on." },
+        .{ "TrackerKeys", "How many small keys you've found in each dungeon." },
+        .{ "TrackerDungeonItems", "Each dungeon's big key, map and compass, grey until found." },
+        .{ "TrackerBosses", "Each dungeon's boss. With the seed's logic it says whether you can get the prize: green when the boss can be beaten in logic, red when not yet, grey once beaten." },
+        .{ "TrackerPrizes", "Which pendant or crystal each dungeon gives. With Map shows it once you have that dungeon's map, as the game's own map does. Always shows them all from the start, which spoils the seed a little. Until it's known you can click to guess." },
+        .{ "TrackerMedallions", "Which medallion Misery Mire and Turtle Rock need to open. It's a spoiler, so it's off: you find out at the door, and can click to guess until then." },
+        .{ "TrackerCounter", "Items found out of the seed's total, hearts, and crystals against what Ganon's Tower and Ganon need." },
+        .{ "TrackerMissing", "Items you don't have yet: dimmed, so you see what's still out there, or hidden." },
+        .{ "TrackerCleared", "Map markers and dungeons with nothing left: greyed out, or taken off the map." },
+        .{ "TrackerMarkers", "The size of the markers on the maps." },
+        .{ "TrackerBackground", "The color behind the tracker. Green and magenta are for streaming software to key out." },
+        .{ "TrackerOpacity", "How much of the game shows through the tracker when it's over the game." },
+        .{ "TrackerCorner", "Which corner of the game the tracker sits in when it's over the game." },
+        .{ "TrackerOverlaySize", "How big the tracker is over the game: small covers less, large is easier to read." },
+        .{ "TrackerLegend", "A line under the maps saying what each marker color means." },
+        .{ "TrackerLogic", "The tracker knows the seed's logic and colors each marker and dungeon by it: green when everything left is in logic, amber when some is, red when none is yet." },
         .{ "Fullscreen", "Windowed, fullscreen at the desktop's resolution, or fullscreen with a change of display mode." },
         .{ "WindowScale", "How many times bigger than the SNES screen the window opens." },
         .{ "OutputMethod", "How frames reach the screen. SDL suits most machines. SDL-Software can help on a Raspberry Pi." },
@@ -816,10 +836,13 @@ const kQuitChoices = [_][]const u8{ "Quit", "Stay" };
 const kQuitStay = 1;
 
 /// The launcher is a short menu and the screens it opens: the two lists of
-/// settings, and the randomizer's pages (a choice of randomizer, then the
-/// built-in one's seed and settings, or the ALTTPR.COM page seeds are
-/// dropped on and what a seed says about itself).
-const Screen = enum { main, settings, features, controls, achievements, hub, alttpr, details, music, tools, news, rando };
+/// settings, and the randomizer's pages (its front page, New Seed's seed and
+/// settings, Continue's list of seeds, and the tracker's options).
+const Screen = enum { main, settings, features, controls, achievements, music, tools, news, rando, rando_home, rando_saves, tracker };
+
+/// The page Tracker Settings was opened from, New Seed or Continue, which
+/// its Back goes to.
+var g_tracker_from: Screen = .rando;
 
 /// Where the FEATURES heading sits, so the two lists are slices of the one
 /// schema instead of separate tables that could drift out of step with it.
@@ -830,13 +853,14 @@ const kFeaturesStart = blk: {
     @compileError("the settings schema has no FEATURES section");
 };
 
-/// Where the RANDOMIZER heading sits; everything from there on is on the
-/// ALTTPR.COM page, and the in-game settings stop short of it.
-pub const kRandomizerStart = blk: {
+/// Where the TRACKER heading sits: the tracker's options, which New Seed's
+/// and Continue's Tracker Settings open on a page of their own, and the
+/// in-game settings stop short of.
+pub const kTrackerStart = blk: {
     for (kSettings, 0..) |s, i| {
-        if (isSection(s) and std.mem.eql(u8, s.label, "RANDOMIZER")) break :blk i;
+        if (isSection(s) and std.mem.eql(u8, s.label, "TRACKER")) break :blk i;
     }
-    @compileError("the settings schema has no RANDOMIZER section");
+    @compileError("the settings schema has no TRACKER section");
 };
 
 /// Where the CONTROLS heading sits: the button mapping, which only the
@@ -848,38 +872,31 @@ pub const kControlsStart = blk: {
     @compileError("the settings schema has no CONTROLS section");
 };
 
-/// The ALTTPR.COM page's first two rows aren't settings: one starts the
-/// seed, the other shows what it says about itself.
-const kPlayRow = kSettings.len;
-const kDetailsRow = kSettings.len + 1;
-const kVirtualRows = [_]usize{ kPlayRow, kDetailsRow };
-
 fn screenRange(screen: Screen) struct { from: usize, to: usize } {
     return switch (screen) {
         .settings => .{ .from = 0, .to = kFeaturesStart },
-        .features => .{ .from = kFeaturesStart, .to = kRandomizerStart },
-        .alttpr => .{ .from = kRandomizerStart, .to = kControlsStart },
-        .main, .controls, .achievements, .hub, .details, .music, .tools, .news, .rando => .{ .from = 0, .to = 0 },
+        .features => .{ .from = kFeaturesStart, .to = kTrackerStart },
+        // Past the heading, which would only say again what the page's
+        // title does.
+        .tracker => .{ .from = kTrackerStart + 1, .to = kControlsStart },
+        .main, .controls, .achievements, .music, .tools, .news, .rando, .rando_home, .rando_saves => .{ .from = 0, .to = 0 },
     };
 }
 
-/// How many rows a list has, counting headings and the ALTTPR.COM page's
-/// two buttons. Cursors and scroll positions count rows, not settings.
+/// How many rows a list has, counting headings. Cursors and scroll
+/// positions count rows, not settings.
 fn rowCount(screen: Screen) usize {
     const r = screenRange(screen);
-    return r.to - r.from + if (screen == .alttpr) kVirtualRows.len else 0;
+    return r.to - r.from;
 }
 
-/// What sits at a row: an index into kSettings, or kPlayRow/kDetailsRow.
+/// What sits at a row: an index into kSettings.
 fn rowAt(screen: Screen, pos: usize) usize {
-    if (screen == .alttpr and pos < kVirtualRows.len) return kVirtualRows[pos];
-    const extra: usize = if (screen == .alttpr) kVirtualRows.len else 0;
-    return screenRange(screen).from + pos - extra;
+    return screenRange(screen).from + pos;
 }
 
 fn rowSelectable(screen: Screen, pos: usize) bool {
-    const at = rowAt(screen, pos);
-    return at >= kSettings.len or !isSection(kSettings[at]);
+    return !isSection(kSettings[rowAt(screen, pos)]);
 }
 
 fn firstRow(screen: Screen) usize {
@@ -888,16 +905,15 @@ fn firstRow(screen: Screen) usize {
     return p;
 }
 
-/// Where a list starts and how many rows show. The ALTTPR.COM page gives
-/// the top of the screen to the seed.
+/// Where a list starts and how many rows show.
 fn listStartY(screen: Screen) f32 {
-    if (g_modern) return kModernListY;
-    return if (screen == .alttpr) kEmuNoteY + kEmuNoteH + 10 else kListStartY;
+    _ = screen;
+    return if (g_modern) kModernListY else kListStartY;
 }
 
 fn visibleRows(screen: Screen) usize {
-    if (g_modern) return kModernVisible;
-    return if (screen == .alttpr) 9 else kVisibleRows;
+    _ = screen;
+    return if (g_modern) kModernVisible else kVisibleRows;
 }
 
 // The modern sub-screens are widescreen: a list down the left, and beside it
@@ -908,8 +924,6 @@ const kModernListW: f32 = 520;
 const kModernListY: f32 = start_page.kBodyTop + 6;
 const kModernVisible = 13;
 const kModernPanel = Rect{ .x = 592, .y = start_page.kBodyTop, .w = start_page.kW - 40 - 592, .h = start_page.kBodyBottom - start_page.kBodyTop };
-/// The seed's details, across the whole body.
-const kModernDetailsBox = Rect{ .x = 40, .y = start_page.kBodyTop, .w = start_page.kW - 80, .h = start_page.kBodyBottom - start_page.kBodyTop };
 
 /// Row `slot` of a modern list, as drawn and clicked.
 fn modernRowRect(slot: usize) Rect {
@@ -1278,9 +1292,8 @@ fn scrollOf(screen: Screen) ?Scroll {
         }
     }.of;
     const s: Scroll = switch (screen) {
-        .settings, .features, .alttpr => .{ .track = list_track(visibleRows(screen)), .len = rowCount(screen), .shown = visibleRows(screen) },
+        .settings, .features, .tracker => .{ .track = list_track(visibleRows(screen)), .len = rowCount(screen), .shown = visibleRows(screen) },
         .achievements => .{ .track = list_track(achVisible()), .len = kAchRows, .shown = achVisible() },
-        .details => .{ .track = .{ .x = kModernDetailsBox.x + kModernDetailsBox.w - 24, .y = kModernDetailsBox.y + 14, .w = 20, .h = kModernDetailsBox.h - 28 }, .len = detailCount(), .shown = kDetailsRows },
         else => return null,
     };
     return if (s.len > s.shown) s else null;
@@ -1550,6 +1563,73 @@ fn openMsuPicker(window: *c.SDL_Window, zip: bool) void {
     } else {
         c.SDL_ShowOpenFolderDialog(msuPickCallback, null, window, null, false);
     }
+}
+
+/// A race file picked in the system's own dialog (the randomizer's Race
+/// Seed), waiting under the MSU picker's lock.
+var g_race_pick: ?[:0]u8 = null;
+
+fn racePickCallback(userdata: ?*anyopaque, filelist: [*c]const [*c]const u8, filter: c_int) callconv(.c) void {
+    _ = .{ userdata, filter };
+    if (filelist == null or filelist[0] == null) return; // failed, or cancelled
+    const copy = std.heap.c_allocator.dupeSentinel(u8, std.mem.span(filelist[0]), 0) catch return;
+    c.SDL_LockMutex(g_msu_pick_lock);
+    defer c.SDL_UnlockMutex(g_msu_pick_lock);
+    if (g_race_pick) |old| std.heap.c_allocator.free(old);
+    g_race_pick = copy;
+}
+
+const kRaceFilters = [_]c.SDL_DialogFileFilter{.{ .name = "Race seed", .pattern = "dxrace" }};
+
+fn openRacePicker(window: *c.SDL_Window) void {
+    if (g_msu_pick_lock == null) g_msu_pick_lock = c.SDL_CreateMutex();
+    c.SDL_ShowOpenFileDialog(racePickCallback, null, window, &kRaceFilters, kRaceFilters.len, null, false);
+}
+
+fn takeRacePick() ?[:0]u8 {
+    if (g_msu_pick_lock == null) return null;
+    c.SDL_LockMutex(g_msu_pick_lock);
+    defer c.SDL_UnlockMutex(g_msu_pick_lock);
+    const p = g_race_pick;
+    g_race_pick = null;
+    return p;
+}
+
+/// Where to save a race seed just made, from the system's save dialog: the
+/// path, or cancelled. Under the MSU picker's lock too.
+const RaceSave = union(enum) { path: [:0]u8, cancelled };
+var g_race_save: ?RaceSave = null;
+
+fn raceSaveCallback(userdata: ?*anyopaque, filelist: [*c]const [*c]const u8, filter: c_int) callconv(.c) void {
+    _ = .{ userdata, filter };
+    const answer: RaceSave = if (filelist == null or filelist[0] == null)
+        .cancelled
+    else
+        .{ .path = std.heap.c_allocator.dupeSentinel(u8, std.mem.span(filelist[0]), 0) catch return };
+    c.SDL_LockMutex(g_msu_pick_lock);
+    defer c.SDL_UnlockMutex(g_msu_pick_lock);
+    if (g_race_save) |old| if (old == .path) std.heap.c_allocator.free(old.path);
+    g_race_save = answer;
+}
+
+fn openRaceSaver(window: *c.SDL_Window, start_at: [:0]const u8) void {
+    if (g_msu_pick_lock == null) g_msu_pick_lock = c.SDL_CreateMutex();
+    c.SDL_ShowSaveFileDialog(raceSaveCallback, null, window, &kRaceFilters, kRaceFilters.len, start_at.ptr);
+}
+
+/// The save dialog's answer, once it's come. The caller frees a path.
+fn takeRaceSave() ?RaceSave {
+    if (g_msu_pick_lock == null) return null;
+    c.SDL_LockMutex(g_msu_pick_lock);
+    defer c.SDL_UnlockMutex(g_msu_pick_lock);
+    const a = g_race_save;
+    g_race_save = null;
+    return a;
+}
+
+/// Whether a dropped path is a race seed file.
+fn isRaceFile(path: []const u8) bool {
+    return std.ascii.endsWithIgnoreCase(path, @import("rando/race.zig").kExtension);
 }
 
 /// The picker's answer, once it's come. The caller frees it.
@@ -1938,11 +2018,6 @@ fn msuProgressText(buf: []u8) struct { doing: []const u8, frac: f32 } {
     return .{ .doing = doing, .frac = frac };
 }
 
-/// The randomizer page's two choices.
-const kHubItems = [_][]const u8{ "BUILT-IN RANDOMIZER", "ALTTPR.COM RANDOMIZER" };
-const kHubBuiltIn = 0;
-const kHubAlttpr = 1;
-
 const Pads = kit.Pads;
 const configureJoysticks = kit.configureJoysticks;
 const faceAction = kit.faceAction;
@@ -2021,15 +2096,13 @@ const View = struct {
     status: []const u8,
     dirty: bool,
     assets: AssetState,
-    /// The seed details' scroll position.
-    details_top: usize = 0,
 };
 
 fn listIndex(sc: Screen) usize {
     return switch (sc) {
-        .main, .settings, .controls, .achievements, .hub, .details, .music, .tools, .news, .rando => 0,
+        .main, .settings, .controls, .achievements, .music, .tools, .news, .rando, .rando_home, .rando_saves => 0,
         .features => 1,
-        .alttpr => 2,
+        .tracker => 2,
     };
 }
 
@@ -2052,12 +2125,10 @@ fn viewOf(
         .quit_choice = quit_choice,
         .cursor = switch (screen) {
             .main => main_cursor,
-            .hub => g_hub_cursor,
             .controls => g_ctl_row,
             .achievements => g_ach_row,
             else => list_cursor[li],
         },
-        .details_top = g_details_top,
         .top = list_top[li],
         .status = status,
         .dirty = dirty,
@@ -2066,8 +2137,9 @@ fn viewOf(
 }
 
 /// Draws a screen into a BMP with no window, for working on the menu:
-/// `zelda3 --menu-shot <main|hub|alttpr|details> out.bmp [seed.sfc]`.
-pub fn screenshot(alloc: std.mem.Allocator, which: []const u8, path: [*:0]const u8, seed: ?[]const u8) !void {
+/// `zelda3 --menu-shot <main|settings|rando_home|tracker|...> out.bmp`, any
+/// of Screen's names.
+pub fn screenshot(alloc: std.mem.Allocator, which: []const u8, path: [*:0]const u8) !void {
     var ini = try Ini.load(alloc, "zelda3.ini");
     defer ini.deinit();
     g_modern = modernIn(&ini);
@@ -2095,13 +2167,14 @@ pub fn screenshot(alloc: std.mem.Allocator, which: []const u8, path: [*:0]const 
     defer c.SDL_DestroyRenderer(renderer);
     g_page = start_page.Page.initScaled(renderer, if (g_canvas_on) canvasScale() else zoom());
     defer {
+        menu_rando_saves.release();
+        menu_rando.release();
         g_page.?.deinit();
         g_page = null;
     }
     g_logo = logoIn(&ini);
     defer start_logo.release();
-    if (seed) |sp| _ = loadSeed(sp);
-    const screen = std.meta.stringToEnum(Screen, which) orelse .alttpr;
+    const screen = std.meta.stringToEnum(Screen, which) orelse .main;
     // MUSIC_PACK=name picks that pack on the Music screen; MUSIC_ZONE=tracks
     // (or actions, sources) puts the focus there.
     if (screen == .music) {
@@ -2143,24 +2216,50 @@ pub fn screenshot(alloc: std.mem.Allocator, which: []const u8, path: [*:0]const 
         if (std.c.getenv("NEWS_TOP")) |t| menu_news.scrollForShot(std.fmt.parseInt(usize, std.mem.span(t), 10) catch 0);
     }
     defer if (screen == .news) menu_news.close();
-    // RANDO_SEED=n, RANDO_ROW=roll (or type_seed, placement, accessibility,
-    // spoiler, play), RANDO_BASIC=1 and RANDO_ACCESS=locations (or none)
-    // set up the Built-in Randomizer screen; RANDO_TYPED=123 has a seed
-    // being typed.
+    // RANDO_SEED=n, RANDO_ROW=preset (or a setting's name, roll,
+    // type_seed, spoiler, tracker_settings, play), RANDO_PRESET=beginner
+    // (or another preset), RANDO_SET="mode:inverted,goal:pedestal" (as rando/save.zig's
+    // parseSettings reads them, on top of the preset) and
+    // RANDO_RANDOM=tower (or ganon, or both) set up the Built-in Randomizer
+    // screen; RANDO_TYPED=123 has a seed being typed.
     if (screen == .rando) {
         menu_rando.open();
         const s = if (std.c.getenv("RANDO_SEED")) |t| std.fmt.parseInt(u64, std.mem.span(t), 10) catch 1 else 1;
-        var st: rando_save.Settings = .{};
-        if (std.c.getenv("RANDO_BASIC") != null) st.item_placement = .basic;
-        if (std.c.getenv("RANDO_ACCESS")) |t| st.accessibility = std.meta.stringToEnum(rando_save.Settings.Accessibility, std.mem.span(t)) orelse .items;
+        const options = @import("rando/options.zig");
+        var st: rando_save.Settings = if (std.c.getenv("RANDO_PRESET")) |t| (std.meta.stringToEnum(options.Preset, std.mem.span(t)) orelse options.Preset.default).config() else .{};
+        if (std.c.getenv("RANDO_SET")) |t| if (rando_save.parseSettings(std.mem.span(t))) |set| {
+            inline for (comptime std.enums.values(options.Setting)) |f| {
+                if (!std.meta.eql(@field(set, @tagName(f)), @field(rando_save.Settings{}, @tagName(f)))) @field(st, @tagName(f)) = @field(set, @tagName(f));
+            }
+        };
+        const random = if (std.c.getenv("RANDO_RANDOM")) |t| std.mem.span(t) else "";
         const row = if (std.c.getenv("RANDO_ROW")) |t| std.meta.stringToEnum(menu_rando.Row, std.mem.span(t)) else null;
-        menu_rando.setForShot(s, st, row, if (std.c.getenv("RANDO_TYPED")) |t| std.mem.span(t) else null);
+        menu_rando.setForShot(s, st, .{ .tower = std.mem.indexOf(u8, random, "tower") != null or std.mem.eql(u8, random, "both"), .ganon = std.mem.indexOf(u8, random, "ganon") != null or std.mem.eql(u8, random, "both") }, row, if (std.c.getenv("RANDO_TYPED")) |t| std.mem.span(t) else null);
+        // RACE_DIALOG=off (or creator, on, mystery) has the race question up;
+        // RACE_LOCK=1 with it ticks Lock it with a password.
+        const lock = std.c.getenv("RACE_LOCK") != null;
+        if (std.c.getenv("RACE_DIALOG")) |t| menu_rando.openRaceForShot(std.meta.stringToEnum(rando_save.Spoilers, std.mem.span(t)) orelse .off, lock);
+        // RACE_DONE=1 shows what making one says, for a made-up code (and,
+        // with RACE_LOCK=1, a made-up password).
+        if (std.c.getenv("RACE_DONE") != null) menu_rando.raceDoneForShot(.{ 0, 12, 16, 20, 29 }, "/Users/someone/zelda3/race-bow-hammer-book-cape-map.dxrace", if (lock) .{ 0x3a, 0x7c, 0x11, 0x92, 0x5e, 0x08, 0xd4, 0x6b, 0x21, 0xf0 } else null);
     }
+    // The Built-in Randomizer's front page and Continue read the seeds in
+    // saves/rando under the working directory; RANDO_HOME=0 picks New Seed
+    // (1, Continue) and RANDO_SAVES_ROW=n a seed on Continue.
+    if (screen == .rando_home) menu_rando_saves.openHome();
+    if (screen == .rando_saves) menu_rando_saves.openList();
+    if (screen == .rando_home or screen == .rando_saves) menu_rando_saves.setForShot(
+        if (std.c.getenv("RANDO_HOME")) |t| std.fmt.parseInt(usize, std.mem.span(t), 10) catch null else null,
+        if (std.c.getenv("RANDO_SAVES_ROW")) |t| std.fmt.parseInt(usize, std.mem.span(t), 10) catch null else null,
+    );
+    // RACE_FILE=path opens that race file's question on the front page.
+    if (screen == .rando_home) if (std.c.getenv("RACE_FILE")) |t| {
+        const said = menu_rando_saves.openRaceFile(std.mem.span(t));
+        if (said.len != 0) std.debug.print("RACE_FILE: {s}\n", .{said});
+    };
     // PREVIEWS=1 shows the Settings pictures, waiting for any not yet taken.
     if (std.c.getenv("PREVIEWS") != null and screen == .settings) setting_previews.startAndWait();
     defer if (std.c.getenv("PREVIEWS") != null) setting_previews.stop();
-    g_spoilers = std.c.getenv("SPOILERS") != null;
-    if (std.c.getenv("DETAILS_TOP")) |t| g_details_top = std.fmt.parseInt(usize, std.mem.span(t), 10) catch 0;
     // CTL_ROW=n picks a row on the Controls screen; CAPTURE=1 has it waiting.
     if (std.c.getenv("CTL_ROW")) |t| g_ctl_row = std.fmt.parseInt(usize, std.mem.span(t), 10) catch 0;
     if (g_ctl_row >= ctlVisible()) g_ctl_top = g_ctl_row + 1 - ctlVisible();
@@ -2242,19 +2341,12 @@ fn drawOnCanvas(renderer: *c.SDL_Renderer, ini: *const Ini, v: View) void {
     switch (v.screen) {
         // Music and the tools in the menu are the modern style's alone.
         .main, .music, .tools, .news => drawMain(renderer, v),
-        .hub => drawHub(renderer, v),
         .rando => menu_rando.drawRetro(renderer, pageTime()),
+        .rando_home => menu_rando_saves.drawHomeRetro(renderer),
+        .rando_saves => menu_rando_saves.drawListRetro(renderer),
         .controls => drawControls(renderer, ini, v),
         .achievements => drawAchievements(renderer, v),
-        .details => {
-            setMsuGamePath(ini);
-            drawDetails(renderer, v);
-        },
-        .alttpr => {
-            drawSeedBox(renderer);
-            drawList(renderer, ini, v);
-        },
-        .settings, .features => drawList(renderer, ini, v),
+        .settings, .features, .tracker => drawList(renderer, ini, v),
     }
 
     drawFooter(renderer, v);
@@ -2480,36 +2572,29 @@ fn drawModern(page: *const start_page.Page, ini: *const Ini, v: View) void {
     page.backdrop(t, switch (v.screen) {
         .settings => "Settings",
         .features => "Features",
-        .hub => "Randomizer",
-        .rando => "Built-in Randomizer",
+        .rando_home => "Randomizer",
+        .rando => "New Seed",
+        .rando_saves => "Continue",
         .controls => "Controls",
         .achievements => "Achievements",
-        .alttpr => "ALTTPR.com",
-        .details => "Seed Details",
+        .tracker => "Tracker Settings",
         .music => "Music",
         .tools => "Tools",
         .news => "What's New",
         .main => unreachable,
     }, g_back_hover);
     switch (v.screen) {
-        .settings, .features => {
+        .settings, .features, .tracker => {
             drawModernList(page, ini, v);
             const at = rowAt(v.screen, v.cursor);
             page.panel(kModernPanel);
             if (at < kSettings.len and !isSection(kSettings[at])) drawModernAbout(page, kModernPanel.inset(22), at, ini, true, v.screen == .settings);
         },
-        .alttpr => {
-            drawModernList(page, ini, v);
-            drawModernSeed(page, v);
-        },
         .achievements => drawModernAchievements(page, v),
         .controls => drawModernControls(page, ini, v),
-        .hub => drawModernHub(page, v),
         .rando => menu_rando.draw(page, t),
-        .details => {
-            setMsuGamePath(ini);
-            drawModernDetails(page, v);
-        },
+        .rando_home => menu_rando_saves.drawHome(page, t),
+        .rando_saves => menu_rando_saves.drawList(page, t),
         .music => menu_music.draw(page, t, msuPathIn(ini)),
         // In the window's points rather than the menu's zoomed-up ones.
         .tools => tools_gui.embedDraw(t, page.paint.scale / kModernZoom),
@@ -2530,11 +2615,6 @@ fn drawModern(page: *const start_page.Page, ini: *const Ini, v: View) void {
 /// a warning about what's picked, or that there's something to save.
 fn modernNote(v: View) struct { text: []const u8, col: ui.Color } {
     if (v.status.len != 0) return .{ .text = v.status, .col = P.kTeal };
-    if (v.screen == .alttpr and v.modal == .none) {
-        const at = rowAt(.alttpr, v.cursor);
-        const note = if (at < kSettings.len) kSettings[at].note else if (!g_seed_loaded) "DROP A SEED ON THIS WINDOW FIRST" else "";
-        if (note.len != 0) return .{ .text = note, .col = P.kWarn };
-    }
     if (v.dirty) return .{ .text = "UNSAVED CHANGES", .col = P.kGold };
     return .{ .text = "", .col = P.kDim };
 }
@@ -2548,18 +2628,17 @@ fn subHints(v: View, out: *[5]start_page.Hint) []const start_page.Hint {
     if (v.screen == .music) return menu_music.hints(out);
     if (v.screen == .news) return menu_news.hints(out);
     if (v.screen == .rando) return menu_rando.hints(out);
+    if (v.screen == .rando_home) return menu_rando_saves.homeHints(out);
+    if (v.screen == .rando_saves) return menu_rando_saves.listHints(out);
     const list: []const H = switch (v.screen) {
-        .settings, .features => &.{ change, .{ .key = "Y / I", .action = "More info" }, save, back },
-        .alttpr => &.{ change, .{ .key = "Start", .action = "Play" }, save, back },
+        .settings, .features, .tracker => &.{ change, .{ .key = "Y / I", .action = "More info" }, save, back },
         .achievements => &.{ .{ .key = "\xe2\x86\x91 \xe2\x86\x93", .action = "Browse" }, back },
-        .hub => &.{ .{ .key = "A / Enter", .action = "Select" }, back },
         .controls => if (g_ctl_capture != null)
             &.{ .{ .key = "Any key or button", .action = "Assign" }, .{ .key = "Esc", .action = "Cancel" } }
         else
             &.{ .{ .key = "A / Enter", .action = "Change" }, save, back },
-        .details => &.{ .{ .key = "\xe2\x86\x91 \xe2\x86\x93", .action = "Scroll" }, .{ .key = "A / Enter", .action = if (g_spoilers) "Hide spoilers" else "Show spoilers" }, back },
         .tools => &.{ .{ .key = "\xe2\x86\x91 \xe2\x86\x93 \xe2\x86\x90 \xe2\x86\x92", .action = "Move" }, .{ .key = "A / Enter", .action = "Pick" }, .{ .key = "Wheel", .action = "Scroll activity" }, back },
-        .main, .music, .news, .rando => &.{},
+        .main, .music, .news, .rando, .rando_home, .rando_saves => &.{},
     };
     @memcpy(out[0..list.len], list);
     return out[0..list.len];
@@ -2621,14 +2700,7 @@ fn drawModernList(page: *const start_page.Page, ini: *const Ini, v: View) void {
         const at = rowAt(v.screen, pos);
         const picked = pos == v.cursor;
         const text_y = r.y + (r.h - p.lineHeight(.item)) / 2;
-        if (at >= kSettings.len) {
-            // The ALTTPR.COM page's two buttons, which want a seed.
-            page.band(r, picked, t);
-            const play = at == kPlayRow;
-            const col = if (!g_seed_loaded) P.kDim else if (play) (if (picked) P.kGoldHi else P.kGold) else if (picked) P.kCream else P.kMuted;
-            p.text(.item, r.x + 26, text_y, col, if (play) "Play this seed" else "Seed details");
-            if (play and g_seed_loaded) p.text(.small, r.x + r.w - 18 - p.textWidth(.small, "Start"), r.y + (r.h - p.lineHeight(.small)) / 2, P.kDim, "Start");
-        } else if (isSection(kSettings[at])) {
+        if (isSection(kSettings[at])) {
             page.heading(r.x + 6, r.y, r.w - 6, r.h, kSettings[at].label);
         } else {
             const st = kSettings[at];
@@ -2728,79 +2800,6 @@ fn drawModernInfo(page: *const start_page.Page, ini: *const Ini, v: View) void {
 
 fn modernInfoRect() Rect {
     return .{ .x = (start_page.kW - 600) / 2, .y = 110, .w = 600, .h = 330 };
-}
-
-/// The seed beside the ALTTPR.COM page's list: what it is, or where to get
-/// one, and why it plays in an emulator.
-fn drawModernSeed(page: *const start_page.Page, v: View) void {
-    const p = &page.paint;
-    const box = kModernPanel;
-    page.panel(box);
-    const in = box.inset(22);
-    const x = in.x;
-    const w = in.w;
-    var y = in.y;
-    p.textEx(.eyebrow, x, y, P.kGold, P.kGold, 3, "SEED");
-    y += 22;
-    var buf: [128]u8 = undefined;
-    if (!g_seed_loaded) {
-        y = page.wrap(.subtitle, x, y, w, 24, P.kCream, "Drop a seed here", 1) + 6;
-        y = page.wrap(.body, x, y, w, 20, P.kMuted, "Generate one at alttpr.com from the Japanese 1.0 ROM, then drag the .sfc onto this window.", 4);
-    } else if (!g_seed_is_seed) {
-        y = page.wrap(.subtitle, x, y, w, 24, P.kCream, p.fit(.subtitle, g_seed_name, w, &buf), 1) + 6;
-        p.text(.body, x, y, P.kWarn, "Japanese 1.0 ROM, not a seed");
-        y += 20;
-        p.text(.body, x, y, P.kMuted, "It plays, but unrandomized");
-        y += 20;
-    } else {
-        const info = &g_seed_info;
-        // In Inter, not the title's type: a hash's capitals matter.
-        p.text(.item, x, y, P.kGoldHi, p.fit(.item, info.titleText(), w, &buf));
-        y += 24;
-        var link_buf: [64]u8 = undefined;
-        p.text(.small, x, y, P.kDim, seedLink(&link_buf, info));
-        y += 24;
-        // The hash, the five pictures the game shows on its file select.
-        var hash_buf: [128]u8 = undefined;
-        var hn: usize = 0;
-        for (info.hash, 0..) |h, i| {
-            const name = seed_info.kHashIcons[h];
-            const sep: []const u8 = if (i == 0) "" else "  \xc2\xb7  ";
-            if (hn + sep.len + name.len > hash_buf.len) break;
-            @memcpy(hash_buf[hn..][0..sep.len], sep);
-            hn += sep.len;
-            @memcpy(hash_buf[hn..][0..name.len], name);
-            hn += name.len;
-        }
-        y = page.wrap(.strong, x, y, w, 20, P.kTeal, hash_buf[0..hn], 2) + 6;
-        var sum_buf: [128]u8 = undefined;
-        const summary = std.fmt.bufPrint(&sum_buf, "{s}  \xc2\xb7  {s}  \xc2\xb7  {s}", .{ info.logic, info.mode, info.goal }) catch "";
-        y = page.wrap(.body, x, y, w, 20, P.kCream, summary, 2);
-        var cnt_buf: [96]u8 = undefined;
-        const counts = std.fmt.bufPrint(&cnt_buf, "GT {d}  \xc2\xb7  Ganon {d}  \xc2\xb7  {d} items", .{ info.tower_crystals, info.ganon_crystals, info.total_items }) catch "";
-        p.text(.body, x, y, P.kMuted, counts);
-        y += 20;
-        if (g_seed_has_save) {
-            p.text(.body, x, y, P.kOk, "Save found beside the seed");
-            y += 20;
-        }
-    }
-
-    // What's picked in the list, under the seed.
-    const at = rowAt(.alttpr, v.cursor);
-    const bottom = in.y + in.h - 64;
-    if (at < kSettings.len and describe(kSettings[at]).len != 0 and y + 60 < bottom) {
-        y += 12;
-        p.fill(.{ .x = x, .y = y, .w = w, .h = 1 }, P.kChipLine);
-        y += 12;
-        p.text(.strong, x, y, P.kCream, kSettings[at].label);
-        y += 22;
-        const room = bottom - y;
-        _ = page.wrap(.small, x, y, w, 17, P.kMuted, describe(kSettings[at]), if (room > 0) @intFromFloat(room / 17) else 0);
-    }
-
-    // Why this page plays in an emulator and the rest doesn't.
-    _ = page.wrap(.small, x, in.y + in.h - 52, w, 17, P.kWarn.alpha(210), "Seeds run in a SNES emulator, not the PC port: alttpr.com rewrites too much of the game for anything but the ROM to play it exactly.", 3);
 }
 
 fn drawModernAchievements(page: *const start_page.Page, v: View) void {
@@ -2922,61 +2921,6 @@ fn drawModernControls(page: *const start_page.Page, ini: *const Ini, v: View) vo
     }
 }
 
-fn drawModernHub(page: *const start_page.Page, v: View) void {
-    const t = pageTime();
-    const names = [_][]const u8{ "Built-in", "ALTTPR.com" };
-    const subs = [_][]const u8{ "Generate a seed and play it here", "Play a seed from alttpr.com" };
-    for (names, 0..) |name, i| page.card(hubRect(i), name, subs[i], v.cursor == i, i == kHubBuiltIn, false, t);
-    const p = &page.paint;
-    const line = "Built-in seeds play in this port. Seeds from alttpr.com play in a SNES emulator.";
-    p.textCentered(.body, start_page.kW / 2, 418, P.kDim, line);
-}
-
-fn modernDetailColor(col: Rgb) ui.Color {
-    if (std.meta.eql(col, kColorSection)) return P.kGold;
-    if (std.meta.eql(col, kColorWarn)) return P.kWarn;
-    if (std.meta.eql(col, kColorTextDim)) return P.kDim;
-    if (std.meta.eql(col, kColorOk)) return P.kOk;
-    if (std.meta.eql(col, kColorValue)) return P.kTeal;
-    return P.kCream;
-}
-
-fn drawModernDetails(page: *const start_page.Page, v: View) void {
-    const p = &page.paint;
-    g_detail_caps = false;
-    defer g_detail_caps = true;
-    var lines: [96]DetailLine = undefined;
-    var bufs: [64][40]u8 = undefined;
-    const all = detailLines(&lines, &bufs);
-    const box = kModernDetailsBox;
-    page.panel(box);
-    const x = box.x + 28;
-    var y = box.y + 12;
-    const top = @min(v.details_top, all.len);
-    const label_x = x + 24;
-    const value_x = x + 300;
-    for (all[top..@min(all.len, top + kDetailsRows)]) |l| {
-        if (l.heading) {
-            page.heading(x, y, box.w - 80, kModernDetailH, l.label);
-        } else {
-            const ty = y + (kModernDetailH - p.lineHeight(.body)) / 2;
-            if (l.value.len == 0) {
-                p.text(.body, label_x, ty, if (std.meta.eql(l.color, kColorValue)) P.kCream else modernDetailColor(l.color), l.label);
-            } else {
-                p.text(.body, label_x, ty, P.kMuted, l.label);
-                var sbuf: [64]u8 = undefined;
-                var fbuf: [80]u8 = undefined;
-                p.text(.strong, value_x, y + (kModernDetailH - p.lineHeight(.strong)) / 2, modernDetailColor(l.color), p.fit(.strong, soft(&sbuf, l.value), box.x + box.w - 40 - value_x, &fbuf));
-            }
-        }
-        y += kModernDetailH;
-    }
-    if (all.len > kDetailsRows) {
-        const nf: f32 = @floatFromInt(all.len);
-        page.scrollbar(box.x + box.w - 16, box.y + 14, box.h - 28, @as(f32, @floatFromInt(top)) / nf, @as(f32, kDetailsRows) / nf);
-    }
-}
-
 /// Title and the rule under it. The lists need the space, so the title stays
 /// on one line and the rule doubles as the top of the list.
 fn drawHeader(renderer: *c.SDL_Renderer, screen: Screen) void {
@@ -2995,12 +2939,12 @@ fn drawHeader(renderer: *c.SDL_Renderer, screen: Screen) void {
     const name = switch (screen) {
         .settings => "SETTINGS",
         .features => "FEATURES",
-        .hub => "RANDOMIZER",
-        .rando => "BUILT-IN RANDOMIZER",
+        .rando_home => "RANDOMIZER",
+        .rando => "NEW SEED",
+        .rando_saves => "CONTINUE",
         .controls => "CONTROLS",
         .achievements => "ACHIEVEMENTS",
-        .alttpr => "ALTTPR.COM",
-        .details => "SEED DETAILS",
+        .tracker => "TRACKER SETTINGS",
         .main, .music, .tools, .news => unreachable,
     };
     drawText(renderer, 40, 36, kColorSelect, name);
@@ -3035,15 +2979,6 @@ const kRandoY: f32 = 352;
 /// Play gets when it's picked, and a little more.
 const kStateGap: f32 = kRingBelow + 5;
 const kListStartY: f32 = 36 + kRowH + 14;
-const kSeedBoxY: f32 = kListStartY - 4;
-const kSeedBoxH: f32 = kRowH * 4 + 12;
-// Under the seed: why this page plays in an emulator and the rest doesn't.
-const kEmuNoteY: f32 = kSeedBoxY + kSeedBoxH + 8;
-const kEmuNoteH: f32 = 20;
-const kEmuNote = [_][]const u8{
-    "SEEDS RUN IN A SNES EMULATOR, NOT THE PC PORT. ALTTPR.COM REWRITES",
-    "TOO MUCH OF THE GAME'S CODE - ONLY THE ROM ITSELF PLAYS IT EXACTLY.",
-};
 
 fn mainEntryRect(i: usize) Rect {
     if (modernPage()) |page| {
@@ -3074,13 +3009,6 @@ fn launchRect() Rect {
 fn randoRect() Rect {
     const w = textWidth(kMainItems[kMainRandomizer], kScale) + 72;
     return .{ .x = kWindowW / 2 - w / 2, .y = kRandoY, .w = w, .h = 8 * kScale + 14 };
-}
-
-/// The randomizer page's two big buttons.
-fn hubRect(i: usize) Rect {
-    // Side by side, modern; one over the other, retro.
-    if (g_modern) return .{ .x = 100 + 400 * @as(f32, @floatFromInt(i)), .y = 168, .w = 360, .h = 210 };
-    return .{ .x = 100, .y = 120 + 120 * @as(f32, @floatFromInt(i)), .w = kWindowW - 200, .h = 84 };
 }
 
 /// Which row of a list sits under a point, as a row position.
@@ -3357,19 +3285,6 @@ fn ctlFinish(ini: *Ini, device: controls.Device, name: []const u8, dirty: *bool)
     return "";
 }
 
-/// The choice of randomizer: the built-in one, and seeds from alttpr.com.
-fn drawHub(renderer: *c.SDL_Renderer, v: View) void {
-    const cx: f32 = kWindowW / 2;
-    for (kHubItems, 0..) |label, i| {
-        const r = hubRect(i);
-        const selected = v.cursor == i;
-        drawButton(renderer, r, kColorRandoBg, selected);
-        drawTextCentered(renderer, cx, r.y + 18, kColorText, label, kScale);
-        const sub = if (i == kHubBuiltIn) "GENERATE AND PLAY A SEED" else "PLAY A SEED FROM ALTTPR.COM";
-        drawTextCentered(renderer, cx, r.y + 18 + kRowH + 8, kColorValue, sub, kScale);
-    }
-}
-
 /// Text that fits: at the menu's size when there's room, half that when not.
 fn drawFit(renderer: *c.SDL_Renderer, x: f32, y: f32, col: Rgb, text: []const u8, max_w: f32) void {
     if (textWidth(text, kScale) <= max_w) {
@@ -3379,237 +3294,10 @@ fn drawFit(renderer: *c.SDL_Renderer, x: f32, y: f32, col: Rgb, text: []const u8
     }
 }
 
-/// The seed at the top of the ALTTPR.COM page, or where to drop one.
-fn drawSeedBox(renderer: *c.SDL_Renderer) void {
-    for (kEmuNote, 0..) |line, i|
-        drawTextCentered(renderer, kWindowW / 2, kEmuNoteY + 10 * @as(f32, @floatFromInt(i)), kColorWarn, line, 1);
-    const x: f32 = 32;
-    const w: f32 = kWindowW - 64;
-    const y = kSeedBoxY;
-    outlineRound(renderer, x, y, w, kSeedBoxH, 10, 1, kColorLine);
-    const tx = x + 12;
-    const max_w = w - 24;
-    const line0 = y + 8;
-    if (!g_seed_loaded) {
-        drawTextCentered(renderer, kWindowW / 2, line0, kColorSelect, "DROP AN ALTTPR.COM SEED HERE", kScale);
-        drawTextCentered(renderer, kWindowW / 2, line0 + kRowH, kColorTextDim, "GENERATE ONE AT ALTTPR.COM FROM", kScale);
-        drawTextCentered(renderer, kWindowW / 2, line0 + kRowH * 2, kColorTextDim, "THE JAPANESE 1.0 ROM, THEN DRAG", kScale);
-        drawTextCentered(renderer, kWindowW / 2, line0 + kRowH * 3, kColorTextDim, "THE .SFC ONTO THIS WINDOW", kScale);
-        return;
-    }
-    const info = &g_seed_info;
-    var buf: [128]u8 = undefined;
-    if (!g_seed_is_seed) {
-        drawFit(renderer, tx, line0, kColorSelect, g_seed_name, max_w);
-        drawText(renderer, tx, line0 + kRowH, kColorWarn, "JAPANESE 1.0 ROM - NOT A SEED");
-        drawText(renderer, tx, line0 + kRowH * 2, kColorTextDim, "IT PLAYS, BUT UNRANDOMIZED");
-        return;
-    }
-    // The seed's name, which is its alttpr.com address, and its hash.
-    drawFit(renderer, tx, line0, kColorSelect, info.titleText(), max_w);
-    var link_buf: [64]u8 = undefined;
-    const link = seedLink(&link_buf, info);
-    drawTextScaled(renderer, tx + max_w - textWidth(link, 1), line0 + 4, kColorTextDim, link, 1);
-    drawFit(renderer, tx, line0 + kRowH, kColorValue, hashLine(&buf, info), max_w);
-    var buf2: [128]u8 = undefined;
-    const summary = std.fmt.bufPrint(&buf2, "{s} - {s} - {s}", .{ info.logic, info.mode, info.goal }) catch "";
-    drawFit(renderer, tx, line0 + kRowH * 2, kColorText, upper(&buf, summary), max_w);
-    var buf3: [128]u8 = undefined;
-    const counts = std.fmt.bufPrint(&buf3, "GT {d}  GANON {d}  {d} ITEMS{s}", .{
-        info.tower_crystals,
-        info.ganon_crystals,
-        info.total_items,
-        if (g_seed_has_save) "  SAVE FOUND" else "",
-    }) catch "";
-    drawFit(renderer, tx, line0 + kRowH * 3, kColorTextDim, counts, max_w);
-}
-
-/// Where the seed lives on alttpr.com: its title is "VT " and its hash.
-fn seedLink(buf: []u8, info: *const seed_info.Info) []const u8 {
-    const title = info.titleText();
-    const hash = if (std.mem.startsWith(u8, title, "VT ")) title[3..] else title;
-    return std.fmt.bufPrint(buf, "alttpr.com/h/{s}", .{hash}) catch "";
-}
-
-/// The seed's five hash icons by name, the way alttpr.com shows them.
-fn hashLine(buf: []u8, info: *const seed_info.Info) []const u8 {
-    var n: usize = 0;
-    for (info.hash, 0..) |h, i| {
-        const name = seed_info.kHashIcons[h];
-        if (n + name.len + 1 > buf.len) break;
-        if (i != 0) {
-            buf[n] = ' ';
-            n += 1;
-        }
-        for (name) |ch| {
-            buf[n] = std.ascii.toUpper(ch);
-            n += 1;
-        }
-    }
-    return buf[0..n];
-}
-
 fn upper(buf: []u8, text: []const u8) []const u8 {
     const n = @min(buf.len, text.len);
     for (text[0..n], 0..) |ch, i| buf[i] = std.ascii.toUpper(ch);
     return buf[0..n];
-}
-
-/// One line of the seed details: a label and its value, or a heading when
-/// there's no value.
-const DetailLine = struct { label: []const u8, value: []const u8 = "", color: Rgb = kColorValue, heading: bool = false };
-
-/// Whether the seed details come out in capitals, the retro menu's way, or
-/// as the seed has them for the modern one's real type.
-var g_detail_caps = true;
-
-fn yesNo(b: bool) []const u8 {
-    return if (b) "YES" else "NO";
-}
-
-/// Everything the seed says about itself, as lines; the spoilers only when
-/// they've been asked for.
-fn detailLines(out: []DetailLine, bufs: [][40]u8) []DetailLine {
-    const info = &g_seed_info;
-    var n: usize = 0;
-    var b: usize = 0;
-    const add = struct {
-        fn f(o: []DetailLine, k: *usize, l: DetailLine) void {
-            if (k.* < o.len) {
-                o[k.*] = l;
-                k.* += 1;
-            }
-        }
-    }.f;
-    const up = struct {
-        fn f(bs: [][40]u8, k: *usize, text: []const u8) []const u8 {
-            if (!g_detail_caps or k.* >= bs.len) return text;
-            const r = upper(&bs[k.*], text);
-            k.* += 1;
-            return r;
-        }
-    }.f;
-    const num = struct {
-        fn f(bs: [][40]u8, k: *usize, v: u32) []const u8 {
-            if (k.* >= bs.len) return "?";
-            const r = std.fmt.bufPrint(&bs[k.*], "{d}", .{v}) catch "?";
-            k.* += 1;
-            return r;
-        }
-    }.f;
-
-    add(out, &n, .{ .label = "SEED", .color = kColorSection, .heading = true });
-    add(out, &n, .{ .label = "Title", .value = info.titleText() });
-    var link_buf: [64]u8 = undefined;
-    add(out, &n, .{ .label = "Plays In", .value = "SNES EMULATOR" });
-    add(out, &n, .{ .label = "Link", .value = if (b < bufs.len) blk: {
-        const l = seedLink(&link_buf, info);
-        const m = @min(l.len, bufs[b].len);
-        @memcpy(bufs[b][0..m], l[0..m]);
-        b += 1;
-        break :blk bufs[b - 1][0..m];
-    } else "?" });
-    add(out, &n, .{ .label = "File", .value = g_seed_name });
-    add(out, &n, .{ .label = "Size", .value = if (b < bufs.len) blk: {
-        const r = std.fmt.bufPrint(&bufs[b], "{d} KB", .{g_seed_size / 1024}) catch "?";
-        b += 1;
-        break :blk r;
-    } else "?" });
-    add(out, &n, .{ .label = "Save File", .value = if (g_seed_has_save) "FOUND BESIDE THE SEED" else "NONE YET" });
-    add(out, &n, .{ .label = "MSU-1 Pack", .value = g_msu_game_path });
-    add(out, &n, .{ .label = "HASH", .color = kColorSection, .heading = true });
-    for (info.hash, 0..) |h, i| {
-        const labels = [_][]const u8{ "Icon 1", "Icon 2", "Icon 3", "Icon 4", "Icon 5" };
-        add(out, &n, .{ .label = labels[i], .value = up(bufs, &b, seed_info.kHashIcons[h]) });
-    }
-    add(out, &n, .{ .label = "SETTINGS", .color = kColorSection, .heading = true });
-    add(out, &n, .{ .label = "Logic", .value = up(bufs, &b, info.logic) });
-    add(out, &n, .{ .label = "Game", .value = up(bufs, &b, info.game_type) });
-    add(out, &n, .{ .label = "Mode", .value = up(bufs, &b, info.mode) });
-    add(out, &n, .{ .label = "Goal", .value = up(bufs, &b, info.goal) });
-    if (info.goal_count != 0) add(out, &n, .{ .label = "Pieces Needed", .value = num(bufs, &b, info.goal_count) });
-    add(out, &n, .{ .label = "GT Crystals", .value = num(bufs, &b, info.tower_crystals) });
-    add(out, &n, .{ .label = "Ganon Crystals", .value = num(bufs, &b, info.ganon_crystals) });
-    add(out, &n, .{ .label = "Item Locations", .value = num(bufs, &b, info.total_items) });
-    add(out, &n, .{ .label = "Swords", .value = if (info.swordless) "SWORDLESS" else "RANDOMIZED" });
-    add(out, &n, .{ .label = "Maps/Compasses", .value = if (info.shuffled_maps_compasses) "SHUFFLED" else "IN DUNGEON" });
-    add(out, &n, .{ .label = "Small Keys", .value = if (info.retro_keys) "RETRO" else if (info.shuffled_keys) "SHUFFLED" else "IN DUNGEON" });
-    add(out, &n, .{ .label = "Big Keys", .value = if (info.shuffled_big_keys) "SHUFFLED" else "IN DUNGEON" });
-    add(out, &n, .{ .label = "Tournament", .value = yesNo(info.tournament) });
-    add(out, &n, .{ .label = "GAMEPLAY", .color = kColorSection, .heading = true });
-    add(out, &n, .{ .label = "Item Quickswap", .value = yesNo(info.quickswap) });
-    add(out, &n, .{ .label = "Pseudo Boots", .value = yesNo(info.pseudo_boots) });
-    add(out, &n, .{ .label = "Silver Arrows", .value = up(bufs, &b, info.silvers) });
-    add(out, &n, .{ .label = "Menu Speed", .value = up(bufs, &b, info.menu_speed) });
-    add(out, &n, .{ .label = "Heart Beep", .value = up(bufs, &b, info.heart_beep) });
-    add(out, &n, .{ .label = "Heart Color", .value = up(bufs, &b, info.heart_color) });
-    add(out, &n, .{ .label = "Clock", .value = up(bufs, &b, info.timer) });
-    add(out, &n, .{ .label = "STARTING ITEMS", .color = kColorSection, .heading = true });
-    var names: [32][]const u8 = undefined;
-    const start = seed_info.startingItems(info, &names);
-    if (start.len == 0) add(out, &n, .{ .label = "None" });
-    for (start) |name| add(out, &n, .{ .label = name });
-
-    add(out, &n, .{ .label = "SPOILERS", .color = kColorWarn, .heading = true });
-    if (!g_spoilers) {
-        add(out, &n, .{ .label = retroHint("Hidden - A/ENTER shows them"), .color = kColorTextDim });
-        return out[0..n];
-    }
-    add(out, &n, .{ .label = "Misery Mire", .value = up(bufs, &b, seed_info.medallionName(info.misery_mire)) });
-    add(out, &n, .{ .label = "Turtle Rock", .value = up(bufs, &b, seed_info.medallionName(info.turtle_rock)) });
-    for (seed_info.kPrizeDungeons, 0..) |d, i| {
-        add(out, &n, .{ .label = d.name, .value = up(bufs, &b, seed_info.prizeName(info.prizes[i])) });
-    }
-    return out[0..n];
-}
-
-const kDetailsRows = 15;
-const kModernDetailH: f32 = 24;
-
-fn detailCount() usize {
-    var lines: [96]DetailLine = undefined;
-    var bufs: [64][40]u8 = undefined;
-    return detailLines(&lines, &bufs).len;
-}
-
-/// The game's MSUPath as the details show it, from the ini being edited.
-var g_msu_game_path: []const u8 = "NOT SET";
-var g_msu_game_path_buf: [40]u8 = undefined;
-
-fn setMsuGamePath(ini: *const Ini) void {
-    const i = settingIndex("Sound", "MSUPath") orelse return;
-    const path = std.mem.trim(u8, ini.values[i] orelse "", " ");
-    g_msu_game_path = if (path.len == 0) "NOT SET" else blk: {
-        // The end of a long path says more than its start.
-        const tail = path[path.len -| g_msu_game_path_buf.len..];
-        @memcpy(g_msu_game_path_buf[0..tail.len], tail);
-        break :blk g_msu_game_path_buf[0..tail.len];
-    };
-}
-
-fn drawDetails(renderer: *c.SDL_Renderer, v: View) void {
-    var lines: [96]DetailLine = undefined;
-    var bufs: [64][40]u8 = undefined;
-    const all = detailLines(&lines, &bufs);
-    var y: f32 = kListStartY;
-    const top = @min(v.details_top, all.len);
-    for (all[top..@min(all.len, top + kDetailsRows)]) |l| {
-        if (l.heading) {
-            var ub: [64]u8 = undefined;
-            drawText(renderer, 40, y, l.color, upper(&ub, l.label));
-        } else if (l.value.len == 0) {
-            var ub: [64]u8 = undefined;
-            drawText(renderer, 56, y, l.color, upper(&ub, l.label));
-        } else {
-            var ub: [64]u8 = undefined;
-            drawText(renderer, 56, y, kColorText, upper(&ub, l.label));
-            drawFit(renderer, 300, y, l.color, l.value, kWindowW - 300 - 32);
-        }
-        y += kRowH;
-    }
-    // Say there's more, when there is.
-    if (top + kDetailsRows < all.len) drawTextScaled(renderer, kWindowW - 64, y - kRowH, kColorTextDim, "V", kScale);
-    if (top > 0) drawTextScaled(renderer, kWindowW - 64, kListStartY, kColorTextDim, "^", kScale);
 }
 
 fn drawList(renderer: *c.SDL_Renderer, ini: *const Ini, v: View) void {
@@ -3619,13 +3307,7 @@ fn drawList(renderer: *c.SDL_Renderer, ini: *const Ini, v: View) void {
     while (p < n and p < v.top + visibleRows(v.screen)) : (p += 1) {
         const at = rowAt(v.screen, p);
         const selected = p == v.cursor;
-        if (at >= kSettings.len) {
-            // The page's two buttons, which only work with a seed.
-            if (selected) drawRowHighlight(renderer, 32, y - 3, kWindowW - 64, kRowH);
-            const label = if (at == kPlayRow) "PLAY THIS SEED" else "SEED DETAILS";
-            const col = if (!g_seed_loaded) kColorTextDim else if (selected) kColorSelect else if (at == kPlayRow) kColorOk else kColorText;
-            drawTextCentered(renderer, kWindowW / 2, y, col, label, kScale);
-        } else if (isSection(kSettings[at])) {
+        if (isSection(kSettings[at])) {
             drawText(renderer, 40, y, kColorSection, kSettings[at].label);
         } else {
             const s = kSettings[at];
@@ -3638,7 +3320,7 @@ fn drawList(renderer: *c.SDL_Renderer, ini: *const Ini, v: View) void {
         }
         y += kRowH;
     }
-    // A scrollbar, since the ALTTPR.COM page runs past the bottom.
+    // A scrollbar, for the lists that run past the bottom.
     const shown = visibleRows(v.screen);
     if (n > shown) {
         const track_y = listStartY(v.screen) - 3;
@@ -3909,7 +3591,7 @@ fn drawFooter(renderer: *c.SDL_Renderer, v: View) void {
             const ver = if (updater.installed == .dev) "DEV BUILD" else updater.installedLabel(&buf);
             drawTextScaled(renderer, kWindowW - 40 - textWidth(ver, kScale), footer_y + kRowH, kColorTextDim, ver, kScale);
         },
-        .settings, .features => {
+        .settings, .features, .tracker => {
             drawText(renderer, 40, footer_y, kColorTextDim, retroHint("CHANGE  LEFT/RIGHT OR A"));
             drawText(renderer, 40, footer_y + kRowH, kColorTextDim, retroHint("INFO Y/I   SAVE X/S   BACK B/ESC"));
         },
@@ -3917,12 +3599,12 @@ fn drawFooter(renderer: *c.SDL_Renderer, v: View) void {
             drawText(renderer, 40, footer_y, kColorTextDim, "CHOOSE UP/DOWN");
             drawText(renderer, 40, footer_y + kRowH, kColorTextDim, retroHint("BACK B/ESC"));
         },
-        .hub => {
-            drawText(renderer, 40, footer_y, kColorTextDim, retroHint("SELECT A/ENTER"));
-            drawText(renderer, 40, footer_y + kRowH, kColorTextDim, retroHint("BACK B/ESC"));
-        },
-        .rando => {
-            const h = menu_rando.retroHints();
+        .rando, .rando_home, .rando_saves => {
+            const h = switch (v.screen) {
+                .rando_home => menu_rando_saves.homeRetroHints(),
+                .rando_saves => menu_rando_saves.listRetroHints(),
+                else => menu_rando.retroHints(),
+            };
             drawText(renderer, 40, footer_y, kColorTextDim, retroHint(h[0]));
             drawText(renderer, 40, footer_y + kRowH, kColorTextDim, retroHint(h[1]));
         },
@@ -3933,20 +3615,12 @@ fn drawFooter(renderer: *c.SDL_Renderer, v: View) void {
             drawText(renderer, 40, footer_y, kColorTextDim, retroHint("CHANGE A/ENTER"));
             drawText(renderer, 40, footer_y + kRowH, kColorTextDim, retroHint("SAVE X/S   BACK B/ESC"));
         },
-        .alttpr => {
-            drawText(renderer, 40, footer_y, kColorTextDim, retroHint("CHANGE  LEFT/RIGHT OR A"));
-            drawText(renderer, 40, footer_y + kRowH, kColorTextDim, retroHint("PLAY START  SAVE X/S  BACK B"));
-        },
-        .details => {
-            drawText(renderer, 40, footer_y, kColorTextDim, "SCROLL UP/DOWN");
-            drawText(renderer, 40, footer_y + kRowH, kColorTextDim, retroHint("SPOILERS A/ENTER   BACK B/ESC"));
-        },
     }
 
-    // What the selected setting can't say in its label.
-    if (v.status.len == 0 and v.screen == .alttpr) {
-        const at = rowAt(.alttpr, v.cursor);
-        const note = if (at < kSettings.len) kSettings[at].note else if (!g_seed_loaded) "DROP A SEED ON THIS WINDOW FIRST" else "";
+    // What the selected setting can't say in its label, on the pages with
+    // no room for the info box's description.
+    if (v.status.len == 0 and v.screen == .tracker) {
+        const note = kSettings[rowAt(v.screen, v.cursor)].note;
         if (note.len != 0) {
             drawText(renderer, 40, footer_y - kRowH, kColorWarn, note);
             return;
@@ -4270,7 +3944,7 @@ pub fn settingIndex(section: []const u8, key: []const u8) ?usize {
     return null;
 }
 
-pub const Outcome = enum { play, quit, randomizer };
+pub const Outcome = enum { play, quit };
 
 /// Opens the menu straight into the tools, for `zelda3 tools`.
 pub var g_open_tools = false;
@@ -4322,84 +3996,41 @@ fn runTools(alloc: std.mem.Allocator, window: *c.SDL_Window, renderer: *c.SDL_Re
     return outcome;
 }
 
-/// The seed dropped on the menu, when the outcome is .randomizer.
-pub var g_randomizer_rom: [:0]const u8 = "";
-var g_randomizer_buf: [4096]u8 = undefined;
-
-fn setRandomizerRom(span: []const u8) void {
-    const n = @min(span.len, g_randomizer_buf.len - 1);
-    @memcpy(g_randomizer_buf[0..n], span[0..n]);
-    g_randomizer_buf[n] = 0;
-    g_randomizer_rom = g_randomizer_buf[0..n :0];
-}
-
-/// Whether a dropped file is a randomizer seed (or the Japanese ROM they
-/// start from), which plays in the emulator instead of building assets.
-pub fn isRandomizerRom(path: []const u8) bool {
-    if (!looksLikeRom(path) or path.len >= g_randomizer_buf.len) return false;
+/// Whether a file is a seed from alttpr.com, which the port can't play: the
+/// randomizer names every seed "VT <hash>" in the ROM's header. Those play
+/// in alttpr-player, a project of their own.
+pub fn isAlttprSeed(path: []const u8) bool {
+    if (!looksLikeRom(path)) return false;
     var z: [4096:0]u8 = undefined;
-    @memcpy(z[0..path.len], path);
-    z[path.len] = 0;
-    const data = fileio.readWholeFile(std.heap.c_allocator, &z) catch return false;
-    defer std.heap.c_allocator.free(data);
-    return @import("emu.zig").romKind(data) != .other;
-}
-
-// The seed on the ALTTPR.COM page, once one has been dropped there.
-var g_seed_loaded = false;
-/// A real seed, rather than the Japanese ROM seeds are made from.
-var g_seed_is_seed = false;
-var g_seed_info: seed_info.Info = .{};
-var g_seed_name: []const u8 = "";
-var g_seed_size: usize = 0;
-var g_seed_has_save = false;
-var g_spoilers = false;
-var g_details_top: usize = 0;
-var g_hub_cursor: usize = kHubBuiltIn;
-
-fn fileExists(path: []const u8) bool {
-    var z: [4200:0]u8 = undefined;
     if (path.len >= z.len) return false;
     @memcpy(z[0..path.len], path);
     z[path.len] = 0;
-    const f = std.c.fopen(&z, "rb") orelse return false;
-    _ = std.c.fclose(f);
-    return true;
-}
-
-/// Reads a seed for the ALTTPR.COM page. False, and nothing changed, when the
-/// file isn't one.
-fn loadSeed(path: []const u8) bool {
-    if (!looksLikeRom(path) or path.len >= g_randomizer_buf.len) return false;
-    var z: [4096:0]u8 = undefined;
-    @memcpy(z[0..path.len], path);
-    z[path.len] = 0;
     const data = fileio.readWholeFile(std.heap.c_allocator, &z) catch return false;
     defer std.heap.c_allocator.free(data);
-    const kind = @import("emu.zig").romKind(data);
-    if (kind == .other) return false;
+    return seedHeader(data);
+}
 
-    setRandomizerRom(path);
-    g_seed_loaded = true;
-    g_seed_is_seed = kind == .randomizer;
-    g_seed_info = seed_info.read(data);
-    g_seed_name = std.fs.path.basename(g_randomizer_rom);
-    g_seed_size = data.len;
-    g_spoilers = false;
-    g_details_top = 0;
-    // Whether it has been played before.
-    const ext = std.fs.path.extension(g_randomizer_rom);
-    const stem = g_randomizer_rom[0 .. g_randomizer_rom.len - ext.len];
-    var buf: [4200]u8 = undefined;
-    g_seed_has_save = fileExists(std.fmt.bufPrint(&buf, "{s}.srm", .{stem}) catch "");
-    return true;
+fn seedHeader(rom: []const u8) bool {
+    const off: usize = if (rom.len & 0x3ff == 0x200) 0x200 else 0;
+    if (rom.len < off + 0x8000) return false;
+    return std.mem.startsWith(u8, rom[off + 0x7fc0 ..], "VT ");
+}
+
+test "alttpr.com seeds are told apart by their header" {
+    var rom: [0x8000]u8 = @splat(0);
+    try std.testing.expect(!seedHeader(&rom));
+    @memcpy(rom[0x7fc0..][0..13], "VT mykaDL4lMQ");
+    try std.testing.expect(seedHeader(&rom));
+    @memcpy(rom[0x7fc0..][0..15], "ZELDANODENSETSU");
+    try std.testing.expect(!seedHeader(&rom));
+    try std.testing.expect(!seedHeader(rom[0..100]));
 }
 
 /// Runs the start menu until the player picks Play or leaves. SDL is started
 /// and shut down in here, so the game sets it up afresh for its own window.
 /// With assets that are missing or don't match, it opens on the ROM question,
 /// and Play won't hand over to the game until the asset file checks out.
-pub fn run(alloc: std.mem.Allocator, seed: ?[]const u8) !Outcome {
+pub fn run(alloc: std.mem.Allocator) !Outcome {
     var ini = Ini.load(alloc, "zelda3.ini") catch |err| {
         std.debug.print("Could not read zelda3.ini: {s}\n", .{@errorName(err)});
         return err;
@@ -4449,6 +4080,8 @@ pub fn run(alloc: std.mem.Allocator, seed: ?[]const u8) !Outcome {
     }
     g_page = start_page.Page.initScaled(renderer, canvasScale());
     defer {
+        menu_rando_saves.release();
+        menu_rando.release();
         g_page.?.deinit();
         g_page = null;
     }
@@ -4478,18 +4111,13 @@ pub fn run(alloc: std.mem.Allocator, seed: ?[]const u8) !Outcome {
     var main_cursor: usize = 0;
     // Each list keeps its own place, so stepping out and back in does not
     // dump the cursor at the top again.
-    var list_cursor = [_]usize{ firstRow(.settings), firstRow(.features), firstRow(.alttpr) };
+    var list_cursor = [_]usize{ firstRow(.settings), firstRow(.features), firstRow(.tracker) };
     var list_top = [_]usize{ 0, 0, 0 };
     var dirty = false;
     var launch = false;
-    var randomizer = false;
     var status: []const u8 = "";
     var assets = checkAssets(alloc);
-    if (seed != null and loadSeed(seed.?)) {
-        // Started with a seed: its page comes first, on Play, and assets
-        // don't matter to it.
-        screen = .alttpr;
-    } else if (!assets.playable()) {
+    if (!assets.playable()) {
         modal = .rom;
         main_cursor = kMainLaunch;
     } else if (g_modern) {
@@ -4504,7 +4132,7 @@ pub fn run(alloc: std.mem.Allocator, seed: ?[]const u8) !Outcome {
     // for new assets is asked for after.
     defer menu_news.close();
     defer setting_previews.stop();
-    if (seed == null and !open_tools and whatsNewDue(remembered, returning)) {
+    if (!open_tools and whatsNewDue(remembered, returning)) {
         menu_news.open(alloc, release_notes.text);
         screen = .news;
         modal = .none;
@@ -4547,6 +4175,8 @@ pub fn run(alloc: std.mem.Allocator, seed: ?[]const u8) !Outcome {
         var save = save_queued;
         save_queued = false;
         var info = false;
+        // Delete, for Continue's seeds (X on a pad, which is save).
+        var delete_key = false;
         var build = false;
         // Presses arrive as events so that a tap shorter than a frame still
         // counts; the poll below only decides when a held direction repeats.
@@ -4623,22 +4253,25 @@ pub fn run(alloc: std.mem.Allocator, seed: ?[]const u8) !Outcome {
                 },
                 else => {},
             };
-            // Typing a seed takes the keyboard too: digits, Backspace, a
-            // paste, Enter to keep it and Esc to cancel.
-            if (modal == .none and screen == .rando and menu_rando.typing()) switch (event.type) {
+            // Typing a seed, or a locked race's password, takes the keyboard
+            // too: what's typed, Backspace, a paste, Enter to keep it and Esc
+            // to cancel.
+            const typing_seed = screen == .rando and menu_rando.typing();
+            const typing_password = screen == .rando_home and menu_rando_saves.typing();
+            if (modal == .none and (typing_seed or typing_password)) switch (event.type) {
                 c.SDL_EVENT_TEXT_INPUT => {
-                    menu_rando.typeText(std.mem.span(event.text.text));
+                    if (typing_seed) menu_rando.typeText(std.mem.span(event.text.text)) else menu_rando_saves.typeText(std.mem.span(event.text.text));
                     continue;
                 },
                 c.SDL_EVENT_KEY_DOWN => {
                     switch (event.key.key) {
-                        c.SDLK_BACKSPACE => menu_rando.backspace(),
+                        c.SDLK_BACKSPACE => if (typing_seed) menu_rando.backspace() else menu_rando_saves.backspace(),
                         c.SDLK_RETURN, c.SDLK_KP_ENTER => confirm = true,
                         c.SDLK_ESCAPE => back = true,
                         c.SDLK_V => if (event.key.mod & (c.SDL_KMOD_CTRL | c.SDL_KMOD_GUI) != 0) {
                             if (c.SDL_GetClipboardText()) |clip| {
                                 defer c.SDL_free(clip);
-                                menu_rando.typeText(std.mem.span(clip));
+                                if (typing_seed) menu_rando.typeText(std.mem.span(clip)) else menu_rando_saves.typeText(std.mem.span(clip));
                             }
                         },
                         else => {},
@@ -4672,23 +4305,19 @@ pub fn run(alloc: std.mem.Allocator, seed: ?[]const u8) !Outcome {
                     }
                     if (event.drop.data) |path| {
                         const span = std.mem.span(path);
-                        const rando_page = screen == .hub or screen == .alttpr or screen == .details or screen == .rando;
-                        if (rando_page) {
-                            // Seeds go here, and only seeds.
+                        if (isRaceFile(span)) {
+                            // A race seed: its question, on the
+                            // randomizer's front page.
                             handled = true;
-                            if (loadSeed(span)) {
-                                screen = .alttpr;
-                                list_cursor[listIndex(.alttpr)] = 0;
-                                list_top[listIndex(.alttpr)] = 0;
-                                status = if (g_seed_is_seed) "SEED LOADED" else "JAPANESE ROM LOADED";
-                            } else {
-                                status = if (looksLikeRom(span)) "NOT AN ALTTPR.COM SEED" else "NOT A .SFC FILE";
-                            }
                             modal = .none;
-                        } else if (isRandomizerRom(span)) {
-                            // The main menu's drops are for the port's assets.
+                            menu_rando_saves.openHome();
+                            screen = .rando_home;
+                            status = menu_rando_saves.openRaceFile(span);
+                        } else if (isAlttprSeed(span)) {
+                            // Seeds from alttpr.com have a player of their
+                            // own; the drops here are for the port's assets.
                             handled = true;
-                            status = "SEEDS GO ON THE RANDOMIZER PAGE";
+                            status = "PLAY SEEDS IN ALTTPR-PLAYER";
                         } else if (modal == .msu or modal == .msu_name or modal == .msu_progress or looksLikeMsuPack(span)) {
                             // A folder or a zip is an MSU-1 pack, not a ROM.
                             handled = true;
@@ -4765,6 +4394,7 @@ pub fn run(alloc: std.mem.Allocator, seed: ?[]const u8) !Outcome {
                         c.SDLK_RETURN, c.SDLK_SPACE => confirm = true,
                         c.SDLK_S => save = true,
                         c.SDLK_I => info = true,
+                        c.SDLK_DELETE => delete_key = true,
                         c.SDLK_B => if (screen == .main) {
                             build = true;
                         },
@@ -4843,8 +4473,8 @@ pub fn run(alloc: std.mem.Allocator, seed: ?[]const u8) !Outcome {
         }
 
         // Saving works from any screen, which is the whole point of it being
-        // on the menu as well as on a key.
-        if (save) {
+        // on the menu as well as on a key; on Continue, X deletes a seed.
+        if (save and screen != .rando_saves) {
             if (!dirty) {
                 status = "NO CHANGES TO SAVE";
             } else {
@@ -4891,6 +4521,21 @@ pub fn run(alloc: std.mem.Allocator, seed: ?[]const u8) !Outcome {
         }
         if (modal == .update and !updateShown()) modal = .none;
 
+        // Where a race seed just made goes, picked in the system's own dialog.
+        if (takeRaceSave()) |answer| switch (answer) {
+            .path => |path| {
+                defer std.heap.c_allocator.free(path);
+                status = menu_rando.finishRace(path);
+            },
+            .cancelled => status = menu_rando.raceSaveCancelled(),
+        };
+
+        // A race file picked in the system's own dialog.
+        if (takeRacePick()) |path| {
+            defer std.heap.c_allocator.free(path);
+            if (screen == .rando_home) status = menu_rando_saves.openRaceFile(path);
+        }
+
         // A folder or zip picked in the system's own dialog.
         if (takeMsuPick()) |path| {
             defer std.heap.c_allocator.free(path);
@@ -4922,7 +4567,7 @@ pub fn run(alloc: std.mem.Allocator, seed: ?[]const u8) !Outcome {
                 if (g_pointer.dragging) {
                     const top = s.topAt(g_pointer.y);
                     switch (screen) {
-                        .settings, .features, .alttpr => {
+                        .settings, .features, .tracker => {
                             const li = listIndex(screen);
                             list_top[li] = top;
                             list_cursor[li] = keepInView(screen, list_cursor[li], top, s.shown);
@@ -4931,7 +4576,6 @@ pub fn run(alloc: std.mem.Allocator, seed: ?[]const u8) !Outcome {
                             g_ach_top = top;
                             g_ach_row = std.math.clamp(g_ach_row, top, top + s.shown - 1);
                         },
-                        .details => g_details_top = top,
                         else => {},
                     }
                     // Dragging isn't pointing at rows.
@@ -5223,7 +4867,8 @@ pub fn run(alloc: std.mem.Allocator, seed: ?[]const u8) !Outcome {
                         status = "";
                     },
                     kMainRandomizer => {
-                        screen = .hub;
+                        menu_rando_saves.openHome();
+                        screen = .rando_home;
                         status = "";
                     },
                     kMainUpdate => {
@@ -5464,78 +5109,96 @@ pub fn run(alloc: std.mem.Allocator, seed: ?[]const u8) !Outcome {
             switch (act) {
                 .none => {},
                 .leave => {
-                    screen = .hub;
+                    menu_rando_saves.openHome();
+                    screen = .rando_home;
                     status = "";
                 },
                 .status => |said| status = said,
-                // As Play on the front page, with the seed left waiting for
-                // the next new file, as --rando does.
+                // Where to save a race seed just made.
+                .save_race => |start_at| {
+                    openRaceSaver(window, start_at);
+                    status = "PICK WHERE TO SAVE THE RACE SEED";
+                },
+                // The tracker's options, on a page of their own; back from
+                // there comes back here.
+                .tracker_settings => {
+                    g_tracker_from = .rando;
+                    screen = .tracker;
+                    status = "";
+                },
+                // As Play on the front page, into a new game of the seed in
+                // a folder of its own (rando/seed_saves.zig).
                 .play => |pick| if (!assets.playable()) {
                     modal = .rom;
                     status = "";
                 } else {
                     if (dirty) ini.save("zelda3.ini") catch {};
                     dirty = false;
-                    rando_save.setPending(pick.seed, pick.settings);
-                    std.debug.print("Randomizer seed {d}: the next new file is randomized with it\n", .{pick.seed});
+                    var dir_buf: [128]u8 = undefined;
+                    if (@import("rando/seed_saves.zig").newRun(&dir_buf, pick.seed, pick.settings)) |dir| {
+                        rando_save.startRun(dir, pick.seed, pick.settings);
+                        std.debug.print("Randomizer seed {d}: a new game, saved in {s}\n", .{ pick.seed, dir });
+                        launch = true;
+                        running = false;
+                    } else |_| status = "COULD NOT MAKE A FOLDER FOR ITS SAVES";
+                },
+            }
+        } else if (screen == .rando_home or screen == .rando_saves) {
+            const in = menu_rando_saves.Input{ .move = move, .adjust = adjust, .confirm = confirm, .back = back, .start = start, .delete = save or delete_key, .info = info, .clicked = clicked, .hovered = hovered, .x = hover_x, .y = hover_y, .wheel = wheel, .modern = g_modern };
+            const act = if (screen == .rando_home) menu_rando_saves.homeInput(in) else menu_rando_saves.listInput(in);
+            if (move != 0 or adjust != 0) status = "";
+            switch (act) {
+                .none => {},
+                .leave => {
+                    screen = if (screen == .rando_saves) .rando_home else .main;
+                    if (screen == .rando_home) menu_rando_saves.openHome();
+                    status = "";
+                },
+                .status => |said| status = said,
+                .new_seed => {
+                    menu_rando.open();
+                    screen = .rando;
+                    status = "";
+                },
+                .list => {
+                    menu_rando_saves.openList();
+                    screen = .rando_saves;
+                    status = "";
+                },
+                .open_race => {
+                    openRacePicker(window);
+                    status = "";
+                },
+                // The tracker's options; back from there comes back here.
+                .tracker_settings => {
+                    g_tracker_from = .rando_saves;
+                    screen = .tracker;
+                    status = "";
+                },
+                // Straight into that seed's file.
+                .play => |pick| if (!assets.playable()) {
+                    modal = .rom;
+                    status = "";
+                } else {
+                    if (dirty) ini.save("zelda3.ini") catch {};
+                    dirty = false;
+                    rando_save.startRun(pick.dir, pick.seed, pick.settings);
+                    rando_save.pending_race = pick.race;
+                    if (pick.race != null)
+                        std.debug.print("Race seed: continuing, from {s}\n", .{pick.dir})
+                    else
+                        std.debug.print("Randomizer seed {d}: continuing, from {s}\n", .{ pick.seed, pick.dir });
                     launch = true;
                     running = false;
                 },
             }
-            // SDL's text input is on while a seed's being typed, and only then.
-            if (menu_rando.typing() != rando_text_on) {
-                rando_text_on = menu_rando.typing();
-                _ = if (rando_text_on) c.SDL_StartTextInput(window) else c.SDL_StopTextInput(window);
-            }
-        } else if (screen == .hub) {
-            if (back) {
-                screen = .main;
-                status = "";
-            }
-            var under: ?usize = null;
-            for (0..kHubItems.len) |i| {
-                if (hubRect(i).contains(hover_x, hover_y)) under = i;
-            }
-            if (hovered and g_pointer.enters(under)) g_hub_cursor = under.?;
-            if (clicked) if (under) |i| {
-                g_hub_cursor = i;
-                confirm = true;
-            };
-            const step = if (move != 0) move else adjust;
-            if (step != 0) {
-                g_hub_cursor = 1 - g_hub_cursor;
-                status = "";
-            }
-            if (confirm) {
-                if (g_hub_cursor == kHubBuiltIn) {
-                    menu_rando.open();
-                    screen = .rando;
-                    status = "";
-                } else {
-                    screen = .alttpr;
-                    status = "";
-                }
-            }
-        } else if (screen == .details) {
-            if (back) {
-                screen = .alttpr;
-                status = "";
-            }
-            const count = detailCount();
-            const max_top = count -| kDetailsRows;
-            if (wheel != 0) g_details_top = scrolled(g_details_top, -wheel, max_top);
-            if (move < 0) g_details_top -|= 1;
-            if (move > 0) g_details_top = @min(g_details_top + 1, max_top);
-            if (confirm or clicked) {
-                g_spoilers = !g_spoilers;
-                status = if (g_spoilers) "SPOILERS SHOWN" else "SPOILERS HIDDEN";
-                // Jump to them, since they're at the end.
-                if (g_spoilers) g_details_top = detailCount() -| kDetailsRows;
-            }
-            g_details_top = @min(g_details_top, detailCount() -| kDetailsRows);
         } else {
             if (back) {
-                screen = if (screen == .alttpr) .hub else .main;
+                screen = switch (screen) {
+                    .tracker => g_tracker_from,
+                    else => .main,
+                };
+                if (screen == .rando) menu_rando.open();
                 status = "";
             }
 
@@ -5590,26 +5253,10 @@ pub fn run(alloc: std.mem.Allocator, seed: ?[]const u8) !Outcome {
             }
 
             const at = rowAt(screen, list_cursor[li]);
-            if (info and (screen == .settings or screen == .features) and at < kSettings.len) {
+            if (info and (screen == .settings or screen == .features or screen == .tracker) and at < kSettings.len) {
                 modal = .info;
                 status = "";
-            } else if (screen == .alttpr and (start or (confirm and at == kPlayRow))) {
-                if (!g_seed_loaded) {
-                    status = "DROP A SEED ON THIS WINDOW FIRST";
-                } else {
-                    // Keep the choices for next time, then go.
-                    if (dirty) ini.save("zelda3.ini") catch {};
-                    randomizer = true;
-                    running = false;
-                }
-            } else if (confirm and at == kDetailsRow) {
-                if (!g_seed_loaded) {
-                    status = "DROP A SEED ON THIS WINDOW FIRST";
-                } else {
-                    screen = .details;
-                    status = "";
-                }
-            } else if ((adjust != 0 or confirm) and at < kSettings.len and kSettings[at].kind == .action) {
+            } else if ((adjust != 0 or confirm) and kSettings[at].kind == .action) {
                 try applyCrtDefaults(&ini);
                 dirty = true;
                 status = "CRT SETTINGS RESET";
@@ -5641,6 +5288,13 @@ pub fn run(alloc: std.mem.Allocator, seed: ?[]const u8) !Outcome {
             if (list_cursor[li] >= list_top[li] + shown)
                 list_top[li] = list_cursor[li] - shown + 1;
         }
+        // SDL's text input is on while a seed or a locked race's password is
+        // being typed, and only then.
+        const want_text = (screen == .rando and menu_rando.typing()) or (screen == .rando_home and menu_rando_saves.typing());
+        if (want_text != rando_text_on) {
+            rando_text_on = want_text;
+            _ = if (rando_text_on) c.SDL_StartTextInput(window) else c.SDL_StopTextInput(window);
+        }
 
         if (build) {
             // Draw a frame first, so the window does not simply freeze for
@@ -5671,7 +5325,6 @@ pub fn run(alloc: std.mem.Allocator, seed: ?[]const u8) !Outcome {
         c.SDL_Delay(16);
     }
 
-    if (randomizer) return .randomizer;
     return if (launch) .play else .quit;
 }
 
@@ -5696,7 +5349,7 @@ test {
 }
 
 test "every setting on the Settings and Features pages has a description that fits its box" {
-    for (kSettings[0..kRandomizerStart]) |s| {
+    for (kSettings[0..kTrackerStart]) |s| {
         if (isSection(s)) continue;
         const d = describe(s);
         if (d.len == 0) {
@@ -5889,22 +5542,15 @@ test "the shipped ini survives a save unchanged" {
 
 test "the schema splits cleanly into the three menus" {
     // Everything before the FEATURES heading belongs to Settings, Features
-    // runs to the RANDOMIZER heading, and the rest is what a seed opens on.
-    // A section added in the wrong place would land on the wrong screen.
+    // runs to the TRACKER heading, and the rest is the tracker's page. A
+    // section added in the wrong place would land on the wrong screen.
     const settings = screenRange(.settings);
     const features = screenRange(.features);
-    const randomizer = screenRange(.alttpr);
 
     try testing.expect(settings.to > settings.from);
     try testing.expect(features.to > features.from);
-    try testing.expect(randomizer.to > randomizer.from);
     try testing.expectEqual(settings.to, features.from);
-    try testing.expectEqual(features.to, randomizer.from);
-    try testing.expectEqual(kControlsStart, randomizer.to);
-    for (kSettings[randomizer.from..randomizer.to]) |s| {
-        if (isSection(s)) continue;
-        try testing.expectEqualStrings("Randomizer", s.section);
-    }
+    try testing.expectEqual(features.to, kTrackerStart);
 
     for (kSettings[settings.from..settings.to]) |s| {
         if (isSection(s)) continue;
@@ -5913,6 +5559,20 @@ test "the schema splits cleanly into the three menus" {
     for (kSettings[features.from..features.to]) |s| {
         if (isSection(s)) continue;
         try testing.expectEqualStrings("Features", s.section);
+    }
+}
+
+test "the tracker's page is the TRACKER section" {
+    const tracker = screenRange(.tracker);
+    try testing.expect(isSection(kSettings[kTrackerStart]));
+    try testing.expectEqual(kTrackerStart + 1, tracker.from);
+    try testing.expectEqual(kControlsStart, tracker.to);
+    try testing.expectEqual(@as(usize, 0), firstRow(.tracker));
+    for (0..rowCount(.tracker)) |pos| {
+        const s = kSettings[rowAt(.tracker, pos)];
+        try testing.expect(!isSection(s));
+        try testing.expectEqualStrings("Randomizer", s.section);
+        try testing.expect(std.mem.startsWith(u8, s.key, "Tracker"));
     }
 }
 
@@ -5995,25 +5655,7 @@ test "the on-screen strings fit the window" {
         "COULD NOT CHANGE IT",
         "BACK TO THE DEFAULTS",
         // The randomizer's pages.
-        "DROP AN ALTTPR.COM SEED HERE",
-        "GENERATE ONE AT ALTTPR.COM FROM",
-        "THE JAPANESE 1.0 ROM, THEN DRAG",
-        "THE .SFC ONTO THIS WINDOW",
-        "JAPANESE 1.0 ROM - NOT A SEED",
-        "IT PLAYS, BUT UNRANDOMIZED",
-        "PLAY A SEED FROM ALTTPR.COM",
-        "ALTTPR.COM RANDOMIZER",
-        "BUILT-IN RANDOMIZER",
-        "SEED DETAILS",
-        "PLAY THIS SEED",
-        "SELECT A/ENTER",
-        "PLAY START  SAVE X/S  BACK B",
-        "SCROLL UP/DOWN",
-        "SPOILERS A/ENTER   BACK B/ESC",
-        "DROP A SEED ON THIS WINDOW FIRST",
-        "SEEDS GO ON THE RANDOMIZER PAGE",
-        "NOT AN ALTTPR.COM SEED",
-        "JAPANESE ROM LOADED",
+        "PLAY SEEDS IN ALTTPR-PLAYER",
         // Every status line the loop can put up.
         "ASSETS BUILT",
         "BUILDING ASSETS...",
@@ -6137,10 +5779,6 @@ test "every named choice names all of its values" {
             return err;
         };
     }
-}
-
-test "the emulator note fits inside the frame" {
-    for (kEmuNote) |line| try testing.expect(textWidth(line, 1) <= kWindowW - 64);
 }
 
 test "a value's name fits the column it is drawn in" {
@@ -6331,20 +5969,14 @@ test "the modern sub-screens fit their widescreen window" {
     // would drag the controls code and its C into this test binary.)
     const ctl = ctlRowRect(12);
     try testing.expect(ctl.y + ctl.h <= start_page.kBodyBottom);
-    try testing.expect(start_page.kBodyTop + 12 + kModernDetailH * kDetailsRows <= start_page.kBodyBottom);
     // The pad fits beside the rows.
     try testing.expect(40 + 26 + pad_art.kWidth * 3 <= kModernCtlX - 28);
-    // The two big choices sit side by side, apart.
-    const a = hubRect(0);
-    const b = hubRect(1);
-    try testing.expect(a.x + a.w < b.x and b.x + b.w <= W - 16);
-    try testing.expect(a.y > start_page.kHeaderRule and a.y + a.h < start_page.kFooterY);
     // Questions sit inside the window, with their answers inside them.
     const box = modalRect();
     try testing.expect(box.x >= 0 and box.x + box.w <= W and box.y + box.h <= start_page.kFooterY);
     try testing.expect(modalChoiceRect(1).x + modalChoiceRect(1).w <= box.x + box.w);
     // A click on a list row finds it, and one on the panel beside it doesn't.
-    const v = View{ .screen = .settings, .modal = .none, .quit_choice = 0, .cursor = 1, .details_top = 0, .top = 0, .status = "", .dirty = false, .assets = .verified };
+    const v = View{ .screen = .settings, .modal = .none, .quit_choice = 0, .cursor = 1, .top = 0, .status = "", .dirty = false, .assets = .verified };
     const r = modernRowRect(1);
     try testing.expect(listRowAt(v, r.x + 10, r.y + 5) == 1);
     try testing.expect(listRowAt(v, kModernPanel.x + 10, r.y + 5) == null);

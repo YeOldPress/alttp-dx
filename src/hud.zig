@@ -9,6 +9,9 @@ const rtl = @import("zelda_rtl_types.zig");
 const t = @import("hud_tables.zig");
 const rando_game = @import("rando/game.zig");
 const rando_minigames = @import("rando/minigames.zig");
+const rando_dungeon_items = @import("rando/dungeon_items.zig");
+const rando_fx = @import("rando/functionality.zig");
+const rando_goals = @import("rando/goals.zig");
 
 const ItemBoxGfx = t.ItemBoxGfx;
 const g_ram = &vars.g_ram;
@@ -374,7 +377,14 @@ pub export fn Hud_HaveAnyItems() callconv(.c) bool { // new
     return false;
 }
 
+/// The dungeon panel's Select (rando/menu_panel.zig): how long it's held,
+/// and whether the maps page is up.
+var g_select_hold: @import("rando/menu_panel.zig").SelectHold = .{};
+var g_maps_page = false;
+
 pub export fn Hud_Init() callconv(.c) void { // 8dddab
+    g_select_hold = .{};
+    g_maps_page = false;
     Hud_SearchForEquippedItem();
     Hud_DrawYButtonItems();
     Hud_DrawAbilityBox();
@@ -618,6 +628,21 @@ fn Hud_HandleSwapButton() void {
 /// HUD, so they all follow; the equipped item is the slot, whichever it holds.
 fn Hud_SwapSharedSlot() void {
     const item = GetCurrentItemButtonPtr(GetCurrentItemButtonIndex()).*;
+    // With the silver arrows kept for Ganon, the bow switches to them in his
+    // room (rando/functionality.zig).
+    if (item == 1) { // the bow
+        var arrow = false;
+        for (vars.ancilla_type[0..10]) |a| arrow = arrow or a == 9;
+        switch (rando_fx.swapBow(arrow)) {
+            .none => {},
+            .swapped => {
+                vars.timer_for_flashing_circle.* = 16;
+                vars.sound_effect_2.* = 32;
+            },
+            .refused => vars.sound_effect_1.* = 0x3c,
+        }
+        return;
+    }
     if (item != rando_minigames.kHudBoomerang and item != rando_minigames.kHudMushroom and
         item != rando_minigames.kHudFlute)
         return;
@@ -644,8 +669,27 @@ pub export fn Hud_NormalMenu() callconv(.c) void { // 8ddf15
         return;
     }
 
-    // Allow select to open the save/exit thing
-    if (vars.joypad1H_last.* & kJoypadH_Select != 0 and vars.sram_progress_indicator.* != 0) {
+    // A randomized file's dungeon panel with a maps page shows it while
+    // Select's held; a tap opens the save/exit thing once let go of
+    // (rando/menu_panel.zig).
+    const panel = @import("rando/menu_panel.zig");
+    if (panel.hasMapsPage(panel.flags() orelse 0)) {
+        switch (g_select_hold.step(vars.joypad1H_last.* & kJoypadH_Select != 0)) {
+            .none => {},
+            .show, .hide => |e| {
+                g_maps_page = e == .show;
+                Hud_DrawAbilityBox();
+                vars.sound_effect_2.* = 32;
+            },
+            .tap => if (vars.sram_progress_indicator.* != 0) {
+                vars.BG3VOFS_copy2.* = @bitCast(@as(i16, -8));
+                Hud_CloseMenu();
+                DisplaySelectMenu();
+                return;
+            },
+        }
+    } else if (vars.joypad1H_last.* & kJoypadH_Select != 0 and vars.sram_progress_indicator.* != 0) {
+        // Allow select to open the save/exit thing
         vars.BG3VOFS_copy2.* = @bitCast(@as(i16, -8));
         Hud_CloseMenu();
         DisplaySelectMenu();
@@ -1059,7 +1103,13 @@ pub export fn Hud_DrawAbilityBox() callconv(.c) void { // 8de6b6
 
     Hud_DrawBox(dst, x, 21, 19, 29, 1);
 
-    var flags = vars.link_ability_flags.*;
+    // A randomized file's box has no abilities, its items sit higher, and
+    // with dungeon items to find, a panel of them goes below
+    // (rando/menu_panel.zig).
+    const panel = @import("rando/menu_panel.zig");
+    const panel_flags = panel.flags();
+
+    var flags = if (panel_flags != null) 0 else vars.link_ability_flags.*;
     for (0..2) |i| {
         for (0..3) |j| {
             if (flags & 0x80 != 0)
@@ -1082,10 +1132,21 @@ pub export fn Hud_DrawAbilityBox() callconv(.c) void { // 8de6b6
     at(dst, HUDXY(x + 2, 21)).* = 0x2482;
     at(dst, HUDXY(x + 3, 21)).* = 0x2483;
 
-    Hud_DrawItem(at(dst, HUDXY(8, 27)), &t.kHudItemGloves[vars.link_item_gloves.*]);
-    Hud_DrawItem(at(dst, HUDXY(4, 27)), &t.kHudItemBoots[vars.link_item_boots.*]);
-    Hud_DrawItem(at(dst, HUDXY(12, 27)), &t.kHudItemFlippers[vars.link_item_flippers.*]);
-    Hud_DrawItem(at(dst, HUDXY(16, 27)), &t.kHudItemMoonPearl[vars.link_item_moon_pearl.*]);
+    const row: i32 = if (panel_flags) |f| panel.equipmentRow(f) else 27;
+    Hud_DrawItem(at(dst, HUDXY(8, row)), &t.kHudItemGloves[vars.link_item_gloves.*]);
+    Hud_DrawItem(at(dst, HUDXY(4, row)), &t.kHudItemBoots[vars.link_item_boots.*]);
+    Hud_DrawItem(at(dst, HUDXY(12, row)), &t.kHudItemFlippers[vars.link_item_flippers.*]);
+    Hud_DrawItem(at(dst, HUDXY(16, row)), &t.kHudItemMoonPearl[vars.link_item_moon_pearl.*]);
+    if (panel_flags) |f| {
+        if (f != 0) {
+            if (g_zenv.vram) |vram| panel.patchTiles(vram);
+            const cells = panel.cells(f, vars.g_ram[0xf000..0xf500], g_maps_page);
+            for (cells, 0..) |cols, r| for (cols, 0..) |cell, col| {
+                if (cell) |w| at(dst, HUDXY(panel.kLeft + @as(i32, @intCast(col)), panel.kTop + @as(i32, @intCast(r)))).* = w;
+            };
+        }
+        return;
+    }
     if (vars.link_item_gloves.* != 0)
         Hud_DrawNxN(
             at(dst, HUDXY(4, 22)),
@@ -1263,7 +1324,9 @@ pub export fn Hud_RefillMagicPower() callconv(.c) bool { // 8df1b3
 }
 
 pub export fn Hud_RestoreTorchBackground() callconv(.c) void { // 8dfa33
-    if (vars.link_item_torch.* == 0 or vars.dung_want_lights_out.* == 0 or
+    // Standard lights the sewers without the lamp (rando/standard.zig).
+    const lamp = vars.link_item_torch.* != 0 or @import("rando/standard.zig").sewersCone();
+    if (!lamp or vars.dung_want_lights_out.* == 0 or
         vars.hdr_dungeon_dark_with_lantern.* != 0 or vars.dung_num_lit_torches.* != 0)
         return;
     vars.hdr_dungeon_dark_with_lantern.* = 1;
@@ -1273,7 +1336,8 @@ pub export fn Hud_RestoreTorchBackground() callconv(.c) void { // 8dfa33
 
 pub export fn Hud_RebuildIndoor() callconv(.c) void { // 8dfa60
     vars.overworld_fixed_color_plusminus.* = 0;
-    vars.link_num_keys.* = 0xff;
+    // Retro's keys show everywhere (rando/dungeon_items.zig).
+    vars.link_num_keys.* = rando_dungeon_items.keysOnEntry(0xff);
     Hud_Rebuild();
 }
 
@@ -1377,6 +1441,13 @@ fn Hud_Update_Inventory() void { // 8dfc09
 
     Hud_IntToDecimal(vars.link_num_arrows.*, &d);
     base_tile = base_tiles[@intFromBool(vars.link_num_arrows.* == t.kMaxArrowsForLevel[vars.link_arrow_upgrades.*])];
+    // Retro's rupee bow: the count is only the quiver, so no digits
+    // (rando/retro.zig).
+    if (@import("rando/retro.zig").rupeeBow()) {
+        base_tile = 0x2400;
+        d[2] = 0x7f;
+        d[3] = 0x7f;
+    }
     at(dst, HUDXY(7, 1)).* = base_tile | d[2];
     at(dst, HUDXY(8, 1)).* = base_tile | d[3];
 
@@ -1387,6 +1458,37 @@ fn Hud_Update_Inventory() void { // 8dfc09
     at(dst, HUDXY(10, 1)).* = 0x2400 | @as(u16, d[3]);
     if (at(dst, HUDXY(10, 1)).* == 0x247f)
         at(dst, HUDXY(10, 0)).* = 0x247f;
+
+    // A randomized file with compasses to find counts the dungeon's checks
+    // once its compass is had (rando/dungeon_items.zig).
+    if (rando_dungeon_items.hudCount()) |tiles| {
+        for (tiles, 0..) |tile, i|
+            at(hudbuf(), HUDXY(rando_dungeon_items.kCountCol + @as(i32, @intCast(i)), rando_dungeon_items.kCountRow)).* = tile;
+    }
+}
+
+/// A randomized file whose goal counts Triforce pieces shows them in place
+/// of the LIFE label, as z3randomizer's HUD does (rando/goals.zig): its
+/// icon, the pieces found, a slash and the pieces it takes.
+fn Hud_DrawGoalCounter() void {
+    const c = rando_goals.hudCounter() orelse return;
+    const icon = 0x2800 | rando_goals.kLifeTiles[0];
+    const slash = 0x2400 | rando_goals.kLifeTiles[1];
+    const tiles = rando_goals.counterTiles(c, 0x2490, icon, slash, 0x207f);
+    for (tiles, 0..) |tile, i| at(hudbuf(), HUDXY(21 + @as(i32, @intCast(i)), 0)).* = tile;
+    Hud_PatchGoalTiles();
+}
+
+/// Draws the goal counter's icon and slash over the LIFE label's tiles in
+/// video memory, which the counter has taken: the game loads the HUD's
+/// graphics again now and then (a file loaded, the maps), so this is done
+/// each frame the HUD's shown.
+pub fn Hud_PatchGoalTiles() void {
+    if (rando_goals.hudCounter() == null) return;
+    const vram = g_zenv.vram orelse return;
+    const kBg3Tiles = 0x7000;
+    @memcpy(vram[kBg3Tiles + @as(usize, rando_goals.kLifeTiles[0]) * 8 ..][0..8], &rando_goals.kHudIcon);
+    @memcpy(vram[kBg3Tiles + @as(usize, rando_goals.kLifeTiles[1]) * 8 ..][0..8], &rando_goals.kHudSlash);
 }
 
 pub export fn Hud_Rebuild() callconv(.c) void { // 8dfa70
@@ -1400,6 +1502,7 @@ pub export fn Hud_Rebuild() callconv(.c) void { // 8dfa70
     // The magic meter and item box
     DrawHudComponents(@ptrCast(hudbuf()), &t.kHudTilemapLeftPart, 8, 6);
     DrawHudComponents(at(hudbuf(), HUDXY(20, 0)), &t.kHudTilemapRightPart, 12, 5);
+    Hud_DrawGoalCounter();
 
     Hud_Update_Hearts();
     Hud_Update_Magic();

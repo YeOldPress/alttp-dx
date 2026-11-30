@@ -42,14 +42,17 @@ fn complete(w: *const r.World, it: *const r.Items) bool {
 }
 
 fn boss(w: *const r.World, it: *const r.Items) bool {
-    // VT's glitched routes are left out: no glitches.
     return enter(w, it) and
-        (it.canLiftRocks() or (it.has(.magic_mirror) and w.canEnter(.mire, it))) and
+        (it.canLiftRocks() or
+            (w.cfg.canBootsClip() and it.has(.pegasus_boots)) or
+            (w.cfg.canSuperSpeed() and it.canSpinSpeed()) or
+            w.cfg.canOneFrameClipOW() or
+            (it.has(.magic_mirror) and w.canEnter(.mire, it))) and
         it.canLightTorches() and
         it.has(.big_key_p2) and it.has(.key_p2) and
-        r.canBeat(.lanmolas, w, it) and
-        (!w.cfg.wild_compasses or it.has(.compass_p2) or w.hasItemAt(.desert_palace_boss, .compass_p2)) and
-        (!w.cfg.wild_maps or it.has(.map_p2) or w.hasItemAt(.desert_palace_boss, .map_p2));
+        r.canBeat(w.boss(.desert_palace), w, it) and
+        (!w.cfg.wildCompasses() or it.has(.compass_p2) or w.hasItemAt(.desert_palace_boss, .compass_p2)) and
+        (!w.cfg.wildMaps() or it.has(.map_p2) or w.hasItemAt(.desert_palace_boss, .map_p2));
 }
 
 fn bossFill(w: *const r.World, item: r.Item, it: *const r.Items) bool {
@@ -67,7 +70,9 @@ fn bossAlways(w: *const r.World, item: r.Item, it: *const r.Items) bool {
 }
 
 fn enter(w: *const r.World, it: *const r.Items) bool {
-    // VT's glitched routes are left out: no glitches.
     return it.has(.rescue_zelda) and
-        (it.has(.book_of_mudora) or (it.has(.magic_mirror) and w.canEnter(.mire, it)));
+        (it.has(.book_of_mudora) or
+            (w.cfg.canBootsClip() and it.has(.pegasus_boots)) or
+            w.cfg.canOneFrameClipOW() or
+            (it.has(.magic_mirror) and w.canEnter(.mire, it)));
 }

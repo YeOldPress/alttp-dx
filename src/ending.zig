@@ -431,6 +431,12 @@ pub export fn Module18_GanonEmerges() callconv(.c) void {
             FluteMenu_LoadSelectedScreen();
             LoadOWMusicIfNeeded();
             vars.music_control.* = 9;
+            // Inverted: that's the castle's ledge, in the Light World
+            // (rando/inverted.zig).
+            if (@import("rando/inverted.zig").afterAgahnim2()) |m| {
+                vars.music_control.* = m;
+                if (m == 4) load_gfx.LoadGearPalettes_bunny();
+            }
         },
         4 => { // LoadAmbientOverlay
             Overworld_LoadOverlayAndMap();
@@ -629,9 +635,10 @@ pub export fn Polyhedral_InitializeThread() callconv(.c) void {
 pub export fn Module00_Intro() callconv(.c) void {
     const skip_at: u8 = if (features.enhanced_features0.* & features.kFeatures0_SkipIntroOnKeypress != 0) 4 else 8;
 
-    // Booting into a room for a picture: on to the file select as soon as
+    // Booting into a room for a picture, or into a randomizer seed from the
+    // menu's Continue or New Seed: on to the file select as soon as
     // memory's set up.
-    if (preview_boot.active() and vars.submodule_index.* >= 2) {
+    if ((preview_boot.active() or @import("rando/save.zig").auto_pick) and vars.submodule_index.* >= 2) {
         FadeMusicAndResetSRAMMirror();
         return;
     }

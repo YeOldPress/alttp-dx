@@ -112,7 +112,8 @@ pub fn isHeraBasementKey(room: u16, die_action: u8) bool {
 pub fn heraCageGive(room: u16, die_action: u8) ?u8 {
     if (!isHeraBasementKey(room, die_action)) return null;
     const b = game.giveAt(.tower_of_hera_basement_cage) orelse return null;
-    return if (b == kSmallKey) null else b;
+    // Another dungeon's key, with keys shuffled, is held up and goes there.
+    return if (b == kSmallKey and @import("dungeon_items.zig").homeKey(b)) null else b;
 }
 
 /// z3randomizer's NpcFlags, which the tracker reads, as offsets into the

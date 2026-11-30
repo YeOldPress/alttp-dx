@@ -1,5 +1,7 @@
 //! South Dark World: a port of VT's app/Region/Standard/DarkWorld/South.php
-//! (github.com/sporchia/alttp_vt_randomizer, MIT). Its shops are left out.
+//! (github.com/sporchia/alttp_vt_randomizer, MIT), glitched routes and all,
+//! each gated on the glitch it takes (world.Config's canX switches). Its
+//! shops are left out.
 const r = @import("../rules.zig");
 
 pub const region = r.RegionRules{
@@ -11,21 +13,30 @@ pub const region = r.RegionRules{
         .{ .loc = .hype_cave_middle_left, .req = moonPearl },
         .{ .loc = .hype_cave_bottom, .req = moonPearl },
         .{ .loc = .hype_cave_npc, .req = moonPearl },
-        .{ .loc = .stumpy, .req = moonPearl },
+        .{ .loc = .stumpy, .req = stumpy },
         .{ .loc = .digging_game, .req = moonPearl },
     },
 };
 
-// VT's glitched routes are left out: no glitches. (Each of these also
-// allowed a bottle YBA or a bunny revive, and Stumpy a mirror wrap.)
+/// The Hype Cave and the Digging Game: as Link, or kept Link by a glitch.
 fn moonPearl(w: *const r.World, it: *const r.Items) bool {
-    _ = w;
-    return it.has(.moon_pearl);
+    return it.pearlOrOWYBA(w.cfg);
+}
+
+/// Stumpy talks to a bunny mirror-wrapped from the Light World too.
+fn stumpy(w: *const r.World, it: *const r.Items) bool {
+    return it.pearlOrOWYBA(w.cfg) or
+        (it.has(.magic_mirror) and w.cfg.canMirrorWrap());
 }
 
 fn enter(w: *const r.World, it: *const r.Items) bool {
-    // VT's glitched routes are left out: no glitches.
+    const c = w.cfg;
     return it.has(.rescue_zelda) and
-        ((it.has(.moon_pearl) and w.canEnter(.north_east_dark_world, it) and it.has(.hammer)) or
+        ((c.canOWYBA() and it.hasABottle()) or
+            ((it.has(.moon_pearl) or it.canBunnyReviveGlitch(c)) and
+                (w.canEnter(.north_east_dark_world, it) and
+                    (it.has(.hammer) or
+                        (c.canSuperSpeed() and it.canSpinSpeed() and
+                            (c.canFakeFlipper() or it.has(.flippers)))))) or
             w.canEnter(.north_west_dark_world, it));
 }

@@ -1,7 +1,5 @@
 //! Swamp Palace: a port of the VT randomizer's
 //! app/Region/Standard/SwampPalace.php (github.com/sporchia/alttp_vt_randomizer, MIT).
-//! VT's `$mire` and `$hera` routes both need canOneFrameClipUW, so they're
-//! left out here: no glitches.
 const r = @import("../rules.zig");
 
 pub const region = r.RegionRules{
@@ -24,19 +22,41 @@ pub const region = r.RegionRules{
     },
 };
 
-fn entranceFill(w: *const r.World, item: r.Item, it: *const r.Items) bool {
-    _ = it;
-    // VT's glitched routes are left out: no glitches.
-    return w.cfg.wild_keys or item == .key_d2;
+/// VT's $mire: a one-frame clip from Misery Mire down into the swamp.
+fn mire(w: *const r.World, it: *const r.Items) bool {
+    return w.cfg.canOneFrameClipUW() and
+        it.hasN(.key_d6, 3) and
+        w.canEnter(.misery_mire, it);
 }
 
+/// VT's $hera: a one-frame clip from the Tower of Hera.
+fn hera(w: *const r.World, it: *const r.Items) bool {
+    return w.cfg.canOneFrameClipUW() and
+        w.canEnter(.tower_of_hera, it) and
+        it.has(.big_key_p3);
+}
+
+fn entranceFill(w: *const r.World, item: r.Item, it: *const r.Items) bool {
+    _ = it;
+    return w.cfg.canOneFrameClipUW() or w.cfg.wildKeys() or item == .key_d2;
+}
+
+/// Through the first door, from the front or dropped in from the Mire.
+fn firstDoor(w: *const r.World, it: *const r.Items) bool {
+    return it.has(.key_d2) or mire(w, it);
+}
+
+/// Past the first door and the hammer pegs, or past the pegs by clipping in.
 fn keyAndHammer(w: *const r.World, it: *const r.Items) bool {
-    _ = w;
-    return it.has(.key_d2) and it.has(.hammer);
+    return firstDoor(w, it) and
+        (it.has(.hammer) or mire(w, it) or hera(w, it));
 }
 
 fn bigChest(w: *const r.World, it: *const r.Items) bool {
-    return keyAndHammer(w, it) and it.has(.big_key_d2);
+    return keyAndHammer(w, it) and
+        (it.has(.big_key_d2) or
+            (mire(w, it) and it.has(.big_key_d6)) or
+            (hera(w, it) and it.has(.big_key_p3)));
 }
 
 fn bigKeyIfNotLocations(w: *const r.World, item: r.Item, it: *const r.Items) bool {
@@ -50,8 +70,7 @@ fn bigKeyOnlyIfNotLocations(w: *const r.World, item: r.Item, it: *const r.Items)
 }
 
 fn mapChest(w: *const r.World, it: *const r.Items) bool {
-    _ = w;
-    return it.canBombThings() and it.has(.key_d2);
+    return it.canBombThings() and firstDoor(w, it);
 }
 
 fn pastTheFlood(w: *const r.World, it: *const r.Items) bool {
@@ -60,9 +79,9 @@ fn pastTheFlood(w: *const r.World, it: *const r.Items) bool {
 
 fn boss(w: *const r.World, it: *const r.Items) bool {
     return pastTheFlood(w, it) and
-        r.canBeat(.arrghus, w, it) and
-        (!w.cfg.wild_compasses or it.has(.compass_d2) or w.hasItemAt(.swamp_palace_boss, .compass_d2)) and
-        (!w.cfg.wild_maps or it.has(.map_d2) or w.hasItemAt(.swamp_palace_boss, .map_d2));
+        r.canBeat(w.boss(.swamp_palace), w, it) and
+        (!w.cfg.wildCompasses() or it.has(.compass_d2) or w.hasItemAt(.swamp_palace_boss, .compass_d2)) and
+        (!w.cfg.wildMaps() or it.has(.map_d2) or w.hasItemAt(.swamp_palace_boss, .map_d2));
 }
 
 fn bossFill(w: *const r.World, item: r.Item, it: *const r.Items) bool {
@@ -86,11 +105,16 @@ fn complete(w: *const r.World, it: *const r.Items) bool {
 }
 
 fn enter(w: *const r.World, it: *const r.Items) bool {
-    // VT's glitched routes are left out: no glitches.
     return it.has(.rescue_zelda) and
         (w.cfg.item_placement != .basic or
             ((w.cfg.swordless() or it.hasSword(1)) and it.hasHealth(7) and it.hasABottle())) and
         it.has(.flippers) and
         w.canEnter(.south_dark_world, it) and
-        it.has(.moon_pearl) and it.has(.magic_mirror);
+        ((it.has(.moon_pearl) and it.has(.magic_mirror)) or
+            (w.cfg.canOneFrameClipUW() and
+                (it.has(.big_key_p3) or it.has(.big_key_d6)) and mire(w, it) and
+                w.canAccess(.old_man, it) and
+                ((it.has(.pegasus_boots) and w.cfg.canBootsClip()) or
+                    (w.cfg.canSuperSpeed() and it.canSpinSpeed()) or
+                    w.cfg.canOneFrameClipOW())));
 }

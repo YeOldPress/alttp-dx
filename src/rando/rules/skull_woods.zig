@@ -2,14 +2,20 @@
 //! (github.com/sporchia/alttp_vt_randomizer, MIT).
 const r = @import("../rules.zig");
 
-// VT's glitched routes are left out throughout: no glitches.
-
 fn enter(w: *const r.World, it: *const r.Items) bool {
     return it.has(.rescue_zelda) and
         (w.cfg.item_placement != .basic or
             ((w.cfg.swordless() or it.hasSword(1)) and it.hasHealth(7) and it.hasABottle())) and
-        it.has(.moon_pearl) and
+        (w.cfg.canDungeonRevive() or it.pearlOrOWYBA(w.cfg)) and
         w.canEnter(.north_west_dark_world, it);
+}
+
+/// Out the back to the Bridge Room and the boss: the fire rod, and the Moon
+/// Pearl, or the boots and the mirror or a bottle for a dungeon revive.
+fn backEntrance(w: *const r.World, it: *const r.Items) bool {
+    return it.has(.fire_rod) and (it.has(.moon_pearl) or
+        (w.cfg.canDungeonRevive() and it.has(.pegasus_boots) and
+            (it.has(.magic_mirror) or it.hasABottle())));
 }
 
 fn complete(w: *const r.World, it: *const r.Items) bool {
@@ -40,18 +46,17 @@ fn bigChestFill(w: *const r.World, item: r.Item, it: *const r.Items) bool {
 }
 
 fn bridgeRoom(w: *const r.World, it: *const r.Items) bool {
-    _ = w;
-    return it.has(.fire_rod) and it.has(.moon_pearl);
+    return backEntrance(w, it);
 }
 
 fn boss(w: *const r.World, it: *const r.Items) bool {
     return enter(w, it) and
-        it.has(.fire_rod) and it.has(.moon_pearl) and
+        backEntrance(w, it) and
         (w.cfg.swordless() or it.hasSword(1)) and
         it.hasN(.key_d3, 3) and
-        r.canBeat(.mothula, w, it) and
-        (!w.cfg.wild_compasses or it.has(.compass_d3) or w.hasItemAt(.skull_woods_boss, .compass_d3)) and
-        (!w.cfg.wild_maps or it.has(.map_d3) or w.hasItemAt(.skull_woods_boss, .map_d3));
+        r.canBeat(w.boss(.skull_woods), w, it) and
+        (!w.cfg.wildCompasses() or it.has(.compass_d3) or w.hasItemAt(.skull_woods_boss, .compass_d3)) and
+        (!w.cfg.wildMaps() or it.has(.map_d3) or w.hasItemAt(.skull_woods_boss, .map_d3));
 }
 
 fn bossFill(w: *const r.World, item: r.Item, it: *const r.Items) bool {

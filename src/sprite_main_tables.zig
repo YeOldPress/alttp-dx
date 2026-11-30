@@ -487,6 +487,44 @@ pub const kWallCannon_Spawn_X: [4]i8 = .{ 8, -8, 0, 0 };
 pub const kWallCannon_Spawn_Y: [4]i8 = .{ 0, 0, 8, -8 };
 pub const kWallCannon_Spawn_Xvel: [4]i8 = .{ 24, -24, 0, 0 };
 pub const kWallCannon_Spawn_Yvel: [4]i8 = .{ 0, 0, 24, -24 };
+// The cannon soldier's (sprite 0x6B with sprite_C clear, 85abe4..85af70),
+// which the decomp never reached and so never had: read off the ROM.
+pub const kCannonGuard_Spawn_X: [4]i8 = .{ 16, -16, 0, 0 }; // 85ac63 (lo) / 85ac67 (hi)
+pub const kCannonGuard_Spawn_Y: [4]i8 = .{ 0, 0, 8, -16 }; // 85ac6b / 85ac6f
+pub const kCannonGuard_Spawn_Xvel: [4]i8 = .{ 24, -24, 0, 0 }; // 85ac73
+pub const kCannonGuard_Spawn_Yvel: [4]i8 = .{ 0, 0, 24, -24 }; // 85ac77
+pub const kCannonGuard_Fire_Xvel: [4]i8 = .{ -32, 32, 0, 0 }; // 85acea
+pub const kCannonGuard_Fire_Yvel: [4]i8 = .{ 0, 0, -32, 32 }; // 85acee
+pub const kCannonGuard_Recover_Xvel: [4]i8 = .{ 8, -8, 0, 0 }; // 85ad20
+pub const kCannonGuard_Recover_Yvel: [4]i8 = .{ 0, 0, 8, -8 }; // 85ad24
+pub const kCannonGuard_Draw_X: [60]i16 = .{ // 85ad51
+    -4, 4,  0,  0,  0,  -4, 4,  0,  0, 0, -4, 4,  0, 0, 12, 4,  4,  -8, -8, -8,
+    4,  4,  -8, -8, -8, 4,  4,  -8, 9, 9, 0,  -4, 4, 0, 0,  0,  -4, 4,  0,  0,
+    0,  -4, 4,  0,  -5, -4, -4, 8,  8, 8, -4, -4, 8, 8, 8,  -4, -4, 8,  -1, -1,
+};
+pub const kCannonGuard_Draw_Y: [60]i16 = .{ // 85adc9
+    0,   0,  -9, 7,  7,  0, 0,  -9, 7, 7, 0,   0,  -9, 7,  -3, 0,   -9, 0, 0,  0,
+    0,   -9, 0,  0,  0,  0, -9, 0,  0, 0, -12, 0,  0,  -9, -9, -12, 0,  0, -9, -9,
+    -12, 0,  0,  -9, -3, 0, -9, 0,  0, 0, 0,   -9, 0,  0,  0,  0,   -9, 0, 0,  0,
+};
+pub const kCannonGuard_Draw_Char: [60]u8 = .{ // 85ae41
+    0x46, 0x46, 0x00, 0x24, 0x24, 0x48, 0x49, 0x00, 0x24, 0x24, 0x46, 0x06, 0x00, 0x24, 0x2f,
+    0x4e, 0x02, 0x26, 0x26, 0x26, 0x60, 0x02, 0x26, 0x26, 0x26, 0x08, 0x02, 0x26, 0x2f, 0x2f,
+    0x28, 0x64, 0x64, 0x04, 0x04, 0x28, 0x66, 0x67, 0x04, 0x04, 0x28, 0x0a, 0x64, 0x04, 0x2f,
+    0x4e, 0x02, 0x26, 0x26, 0x26, 0x60, 0x02, 0x26, 0x26, 0x26, 0x08, 0x02, 0x26, 0x2f, 0x2f,
+};
+pub const kCannonGuard_Draw_Flags: [60]u8 = .{ // 85ae7d
+    0,    0x40, 0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
+    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
+    0,    0,    0x40, 0,    0,    0,    0,    0,    0,    0,    0,    0,    0x40, 0,    0x40,
+    0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40,
+};
+pub const kCannonGuard_Draw_Big: [60]u8 = .{ // 85aeb9
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0, 0,
+};
+pub const kCannonGuard_Draw_Frame: [4]u8 = .{ 9, 3, 0, 6 }; // 85aef5
 pub const kArcheryGameGuy_Gfx: [4]u8 = .{ 3, 4, 3, 2 };
 pub const kArcheryGame_NumSpr: [6]u8 = .{ 5, 4, 3, 2, 1, 0 };
 pub const kArcheryGame_X: [18]i8 = .{

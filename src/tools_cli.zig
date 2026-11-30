@@ -141,7 +141,7 @@ fn positional(args: []const [:0]const u8, i: usize) ?[:0]const u8 {
         }
         if (std.mem.startsWith(u8, a, "--")) {
             // Flags stand alone; every other option has a value after it.
-            skip = !std.mem.eql(u8, a, "--sprites-from-png") and !std.mem.eql(u8, a, "--keep-pcm");
+            skip = !std.mem.eql(u8, a, "--sprites-from-png") and !std.mem.eql(u8, a, "--keep-pcm") and !std.mem.eql(u8, a, "--lock");
             continue;
         }
         if (n == i) return a;
@@ -243,17 +243,50 @@ fn runCommand(alloc: std.mem.Allocator, args: []const [:0]const u8) !bool {
     }
     // Undocumented: what the music page plays, as a file, for hearing it
     // without the window.
-    // `zelda3 tools rando <seed>`: the built-in randomizer's placement for a
-    // seed, every location and what's in it, as a spoiler log.
+    // `zelda3 tools rando <seed> [settings]`: the built-in randomizer's
+    // placement for a seed, every location and what's in it, as a spoiler
+    // log. The settings are as rando/save.zig's parseSettings reads them
+    // ("mode:inverted,goal:pedestal"); `legacy` makes it as a version 1 file
+    // would.
     if (std.mem.eql(u8, cmd, "rando")) {
         const seed = std.fmt.parseInt(u64, positional(rest, 0) orelse return error.Usage, 10) catch return error.Usage;
         const fill = @import("rando/fill.zig");
-        var w = fill.generate(seed, .{}) catch |err| {
+        const set_text = positional(rest, 1) orelse "";
+        var cfg = @import("rando/save.zig").parseSettings(if (std.mem.eql(u8, set_text, "legacy")) "" else set_text) orelse return error.Usage;
+        cfg.legacy_v1 = std.mem.eql(u8, set_text, "legacy");
+        var w = fill.generate(seed, cfg) catch |err| {
             std.debug.print("seed {d} would not fill: {s}\n", .{ seed, @errorName(err) });
             return false;
         };
         try toStdout(@import("rando/spoiler.zig").write, .{ &w, seed });
         return fill.beatable(&w);
+    }
+    // `zelda3 tools race <off|creator|on|mystery> [settings] [--lock]`:
+    // makes a race seed file (rando/race.zig) in the working directory, as
+    // New Seed's Make Race Seed does, and prints its code. Its seed isn't
+    // shown. --lock locks it with a password, printed and saved beside it.
+    if (std.mem.eql(u8, cmd, "race")) {
+        const race = @import("rando/race.zig");
+        const spoilers = std.meta.stringToEnum(race.Spoilers, positional(rest, 0) orelse return error.Usage) orelse return error.Usage;
+        const settings = @import("rando/save.zig").parseSettings(positional(rest, 1) orelse "") orelse return error.Usage;
+        const r = race.make(settings, spoilers) orelse {
+            std.debug.print("those settings won't make a seed\n", .{});
+            return false;
+        };
+        var name_buf: [128]u8 = undefined;
+        const lock: ?race.Password = if (flag(rest, "--lock")) race.makePassword() else null;
+        const name = try race.writeFile(&name_buf, r, lock);
+        var code_buf: [96]u8 = undefined;
+        var w = std.Io.Writer.fixed(&code_buf);
+        try @import("rando/hash_code.zig").write(r.code, &w);
+        std.debug.print("{s}\nCode: {s}\n", .{ name, w.buffered() });
+        if (lock) |pw| {
+            var pw_buf: [race.kPasswordChars + 3]u8 = undefined;
+            var path_buf: [128]u8 = undefined;
+            std.debug.print("Password: {s}\n{s}\n", .{ race.formatPassword(pw, &pw_buf), try race.writePasswordIn(&path_buf, "", r, pw) });
+        }
+        if (spoilers == .creator) std.debug.print("{s}\n", .{try race.writeSpoiler(&name_buf, r)});
+        return true;
     }
     if (std.mem.eql(u8, cmd, "music-wav")) {
         const assets = positional(rest, 0) orelse return error.Usage;

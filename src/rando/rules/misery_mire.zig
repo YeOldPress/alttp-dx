@@ -2,11 +2,15 @@
 //! (github.com/sporchia/alttp_vt_randomizer, MIT).
 const r = @import("../rules.zig");
 
-// VT's glitched routes are left out throughout: no glitches.
-
 /// VT's region.cantTakeDamage, off unless a preset turns it on; Config
 /// doesn't carry it.
 const cant_take_damage = false;
+
+/// VT's `config('canBunnyRevive', false)` on its own, which no logic in
+/// config/logic.php turns on: false unless Config ever grows the switch.
+fn canBunnyReviveCfg(c: anytype) bool {
+    return if (@hasDecl(@TypeOf(c), "canBunnyRevive")) c.canBunnyRevive() else false;
+}
 
 fn enter(w: *const r.World, it: *const r.Items) bool {
     return it.has(.rescue_zelda) and
@@ -17,7 +21,16 @@ fn enter(w: *const r.World, it: *const r.Items) bool {
             (w.hasItemAt(.misery_mire_medallion, .ether) and it.has(.ether)) or
             (w.hasItemAt(.misery_mire_medallion, .quake) and it.has(.quake))) and
             (w.cfg.swordless() or it.hasSword(1))) and
-        it.has(.moon_pearl) and
+        (it.has(.moon_pearl) or
+            (it.hasABottle() and
+                ((it.has(.bug_catching_net) and canBunnyReviveCfg(w.cfg) and
+                    ((it.canLiftDarkRocks() and (it.canFly() or (w.cfg.canBootsClip() and it.has(.pegasus_boots)))) or
+                        (w.cfg.canOWYBA() and it.has(.magic_mirror)) or
+                        w.cfg.canOneFrameClipOW())) or
+                    (w.cfg.canOWYBA() and
+                        ((w.cfg.canBootsClip() and it.has(.pegasus_boots)) or
+                            w.cfg.canOneFrameClipOW() or
+                            it.hasBottle(2)))))) and
         ((w.cfg.item_placement != .basic and it.has(.pegasus_boots)) or it.has(.hookshot)) and
         it.canKillMostThings(8) and
         w.canEnter(.mire, it);
@@ -60,9 +73,9 @@ fn boss(w: *const r.World, it: *const r.Items) bool {
     return enter(w, it) and
         it.has(.cane_of_somaria) and w.lamp(it) and
         it.has(.big_key_d6) and
-        r.canBeat(.vitreous, w, it) and
-        (!w.cfg.wild_compasses or it.has(.compass_d6) or w.hasItemAt(.misery_mire_boss, .compass_d6)) and
-        (!w.cfg.wild_maps or it.has(.map_d6) or w.hasItemAt(.misery_mire_boss, .map_d6));
+        r.canBeat(w.boss(.misery_mire), w, it) and
+        (!w.cfg.wildCompasses() or it.has(.compass_d6) or w.hasItemAt(.misery_mire_boss, .compass_d6)) and
+        (!w.cfg.wildMaps() or it.has(.map_d6) or w.hasItemAt(.misery_mire_boss, .map_d6));
 }
 
 fn bossFill(w: *const r.World, item: r.Item, it: *const r.Items) bool {

@@ -1088,8 +1088,8 @@ fn PpuDrawMode7Upsampled(ppu: *Ppu, y: u32) void {
 /// touched, only the pixels, so nothing about how it plays changes.
 ///
 /// It lives here rather than in the Ppu struct, whose layout is pinned, and
-/// names the PPU it's for, so the randomizer's separate console never sees
-/// it. The game turns it on each frame only while the HUD is on screen.
+/// names the PPU it's for, so a separate console (a whole ROM run on its
+/// own) never sees it. The game turns it on each frame only while the HUD is on screen.
 pub const HudSplit = struct {
     ppu: ?*const Ppu = null,
     /// The BG3 lines the HUD covers (tilemap rows 2 to 7), top inclusive,
@@ -2284,7 +2284,7 @@ test "the HUD split covers the HUD's lines, on its own PPU, with BG3 still" {
     try testing.expect(hudSplitLine(ppu, 16));
     try testing.expect(hudSplitLine(ppu, 63));
     try testing.expect(!hudSplitLine(ppu, 64));
-    // Another console - the randomizer's - is left alone.
+    // Another console is left alone.
     try testing.expect(!hudSplitLine(other, 20));
     // Scrolled, the split follows the HUD down the screen - the item menu
     // sliding in from above - and skips what's taken its place.

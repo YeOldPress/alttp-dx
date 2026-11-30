@@ -1,6 +1,7 @@
 //! West Death Mountain's rules: a port of VT's
-//! app/Region/Standard/LightWorld/DeathMountain/West.php (MIT).
-// VT's glitched routes are left out throughout: no glitches.
+//! app/Region/Standard/LightWorld/DeathMountain/West.php (MIT), glitched
+//! routes and all, each gated on the glitch it takes (world.Config's canX
+//! switches).
 const r = @import("../rules.zig");
 
 pub const region = r.RegionRules{
@@ -14,8 +15,14 @@ pub const region = r.RegionRules{
 };
 
 fn enter(w: *const r.World, it: *const r.Items) bool {
+    const c = w.cfg;
     return it.has(.rescue_zelda) and
-        (it.canFly() or (it.canLiftRocks() and w.lamp(it)));
+        (it.canFly() or
+            c.canOneFrameClipOW() or
+            (c.canOWYBA() and it.hasABottle()) or
+            (c.canBootsClip() and it.has(.pegasus_boots)) or
+            (c.canSuperSpeed() and it.canSpinSpeed()) or
+            (it.canLiftRocks() and w.lamp(it)));
 }
 
 fn oldMan(w: *const r.World, it: *const r.Items) bool {
@@ -29,6 +36,7 @@ fn etherTablet(w: *const r.World, it: *const r.Items) bool {
 }
 
 fn spectacleRock(w: *const r.World, it: *const r.Items) bool {
-    _ = w;
-    return it.has(.magic_mirror);
+    return it.has(.magic_mirror) or
+        (w.cfg.canBootsClip() and it.has(.pegasus_boots)) or
+        w.cfg.canOneFrameClipOW();
 }

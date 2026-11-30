@@ -285,6 +285,14 @@ pub fn hudOnScreen() bool {
 /// there's a widescreen margin to spread it into.
 fn ConfigureHudSplit(ppu: *const Ppu) void {
     ppu_mod.g_hud_split = .{};
+    // A randomized file's goal counter's own tiles (hud.zig).
+    if (hudOnScreen()) @import("hud.zig").Hud_PatchGoalTiles();
+    // And the item menu's dungeon panel's, while the menu's open
+    // (rando/menu_panel.zig); their tiles are the text box's otherwise.
+    if (vars.main_module_index.* == 0x0e and vars.submodule_index.* == 1) {
+        const panel = @import("rando/menu_panel.zig");
+        if ((panel.flags() orelse 0) != 0) if (g_zenv.vram) |vram| panel.patchTiles(vram);
+    }
     defer hud_second_item.configure(ppu, ppu_mod.g_hud_split.shift != 0);
     if (!config.g_widescreen_hud or ppu.extraLeftRight == 0 or !hudOnScreen()) return;
     ppu_mod.g_hud_split = .{ .ppu = ppu, .shift = ppu.extraLeftRight };
@@ -297,8 +305,8 @@ fn ConfigurePpuSideSpace() void {
     var s = widescreenSideSpace(kPpuExtraLeftRight);
     // A one-screen clearing in the woods: the margins are more woods, drawn
     // by overworld_wide.zig as far as they go. Only the port's own PPU draws
-    // them, so the randomizer's emulator and the sprites' reach past the
-    // screen keep to the area's real edges.
+    // them, so the sprites' reach past the screen keeps to the area's real
+    // edges.
     if (overworld_wide.inForestArea()) {
         s.left = kPpuExtraLeftRight;
         s.right = kPpuExtraLeftRight;
@@ -1150,7 +1158,8 @@ pub export fn SaveLoadSlot(cmd: c_int, which: c_int) callconv(.c) void {
             return;
         _ = sprintf(&name, "saves/ref/%s", kReferenceSaves[@intCast(which - 256)]);
     } else {
-        _ = sprintf(&name, "saves/save%d.sav", which);
+        // A randomizer run's quick saves are its own, as its files are.
+        _ = rando_save.quickSavePath(&name, which);
     }
     const f = fopen(@ptrCast(&name), if (cmd != kSaveLoad_Save) "rb" else "wb");
     if (f) |file| {
@@ -1164,8 +1173,10 @@ pub export fn SaveLoadSlot(cmd: c_int, which: c_int) callconv(.c) void {
         if (cmd != kSaveLoad_Save) {
             StateRecorder_Load(&state_recorder, file, cmd == kSaveLoad_Replay);
             // A quick save of a randomized file plays its seed, and one of an
-            // ordinary file plays the game as it comes.
+            // ordinary file plays the game as it comes. It's the game the
+            // file select would have gone into, so that doesn't happen too.
             _ = rando_save.syncWithFile(vars.g_ram[0xF000..0xF500]);
+            rando_save.auto_pick = false;
         } else StateRecorder_Save(&state_recorder, file);
 
         _ = fclose(file);
@@ -1225,24 +1236,31 @@ pub export fn PatchCommand(ch: u8) callconv(.c) void {
     StateRecoderMultiPatch_Commit(&mp);
 }
 
+/// The three files: saves/sram.dat, or the seed's own in a randomizer run
+/// (rando/save.zig), after giving randomized files from before seeds had
+/// folders one each (rando/seed_saves.zig).
 pub export fn ZeldaReadSram() callconv(.c) void {
-    const f = fopen("saves/sram.dat", "rb");
+    const moved = @import("rando/seed_saves.zig").migrate();
+    if (moved != 0) std.debug.print("Randomizer: gave {d} randomized file(s) a folder each in {s}\n", .{ moved, rando_save.kDir });
+    const path = rando_save.sramPath();
+    const f = fopen(path, "rb");
     if (f) |file| {
         if (fread(g_zenv.sram.?, 1, 8192, file) != 8192)
-            std.debug.print("Error reading saves/sram.dat\n", .{});
+            std.debug.print("Error reading {s}\n", .{path});
         _ = fclose(file);
         EmuSynchronizeWholeState();
     }
 }
 
 pub export fn ZeldaWriteSram() callconv(.c) void {
-    _ = rename("saves/sram.dat", "saves/sram.bak");
-    const f = fopen("saves/sram.dat", "wb");
+    const path = rando_save.sramPath();
+    _ = rename(path, rando_save.sramBackupPath());
+    const f = fopen(path, "wb");
     if (f) |file| {
         _ = fwrite(g_zenv.sram.?, 1, 8192, file);
         _ = fclose(file);
     } else {
-        std.debug.print("Unable to write saves/sram.dat\n", .{});
+        std.debug.print("Unable to write {s}\n", .{path});
     }
 }
 

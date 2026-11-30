@@ -21,6 +21,10 @@ const rando_prizes = @import("rando/prizes.zig");
 const rando_game = @import("rando/game.zig");
 const rando_receipt = @import("rando/receipt.zig");
 const rando_minigames = @import("rando/minigames.zig");
+const rando_dungeon_items = @import("rando/dungeon_items.zig");
+const rando_fx = @import("rando/functionality.zig");
+const rando_goals = @import("rando/goals.zig");
+const messaging = @import("messaging.zig");
 const main_mod = @import("main.zig");
 
 const OamEnt = vars.OamEnt;
@@ -2617,8 +2621,20 @@ pub export fn Sprite_CreateDeflectedArrow(k: c_int) callconv(.c) void {
     vars.sprite_x_vel[j] = vars.ancilla_x_vel[i];
     vars.sprite_y_vel[j] = vars.ancilla_y_vel[i];
     vars.sprite_floor[j] = vars.link_is_on_lower_level.*;
+    // Sprite_SpawnDynamically takes a parent *sprite* and hands the child its
+    // sprite_D. `k` is an ancilla slot, so the new arrow got the direction of
+    // whatever sprite sat in sprite slot `k`, which can be anything at all.
+    // EnemyArrow_Draw runs before the ricochet code sets a spinning direction,
+    // and with a stranger's direction above 3 it read past its tables. Point
+    // the bounced arrow the way Link's arrow was flying instead.
+    vars.sprite_D[j] = kDeflectedArrow_Dir[vars.ancilla_dir[i] & 3];
     sprite.Sprite_PlaceWeaponTink(slot);
 }
+
+/// Link's arrows fly 0 up, 1 down, 2 left, 3 right (kShootBow_Xvel/Yvel);
+/// an enemy arrow's sprite_D is 0 right, 1 left, 2 down, 3 up
+/// (kJavelinProjectile_Xvel/Yvel, kEnemyArrow_Draw_X/Y).
+const kDeflectedArrow_Dir = [4]u8{ 3, 2, 1, 0 };
 
 pub export fn Ancilla16_HitStars(k: c_int) callconv(.c) void {
     const i: usize = @intCast(k);
@@ -2954,6 +2970,21 @@ fn radialY(p: AncillaRadialProjection) u16 {
 fn allocateAD(size: u8) void {
     _ = if (vars.sort_sprites_setting.* != 0) sprite.Oam_AllocateFromRegionD(size) else sprite.Oam_AllocateFromRegionA(size);
 }
+/// After medallion `m`'s spell: opens Misery Mire's entrance (the game's
+/// own Ether) or Turtle Rock's (Quake) if Link's at it and it's the one
+/// the entrance wants, a randomized file's placed one (rando/prizes.zig),
+/// as z3randomizer's MedallionTrigger_* do.
+fn medallionOpensEntrance(m: rando_prizes.Medallion) void {
+    const screen = loPtr(vars.overworld_screen_index).*;
+    if (rando_prizes.entranceMedallion(false) == m and screen == 0x70 and vars.save_ow_event_info[0x70] & 0x20 == 0 and Ancilla_CheckForEntranceTrigger(2)) {
+        vars.trigger_special_entrance.* = 3;
+    } else if (rando_prizes.entranceMedallion(true) == m and screen == 0x47 and vars.save_ow_event_info[0x47] & 0x20 == 0 and Ancilla_CheckForEntranceTrigger(3)) {
+        vars.trigger_special_entrance.* = 4;
+    } else return;
+    vars.subsubmodule_index.* = 0;
+    loPtr(vars.R16).* = 0;
+}
+
 fn finishMedallion(k: usize, receiving: u8) void {
     vars.ancilla_type[k] = 0;
     vars.load_chr_halfslot_even_odd.* = 1;
@@ -3183,11 +3214,7 @@ pub export fn EtherSpell_HandleRadialSpin(k: c_int) callconv(.c) void {
         }
     }
     finishMedallion(u, 25);
-    if (loPtr(vars.overworld_screen_index).* == 0x70 and vars.save_ow_event_info[0x70] & 0x20 == 0 and Ancilla_CheckForEntranceTrigger(2)) {
-        vars.trigger_special_entrance.* = 3;
-        vars.subsubmodule_index.* = 0;
-        loPtr(vars.R16).* = 0;
-    }
+    medallionOpensEntrance(.ether);
     load_gfx.LoadActualGearPalettes();
     load_gfx.Palette_Restore_BG_And_HUD();
 }
@@ -3386,7 +3413,10 @@ pub export fn BombosSpell_ControlBlasting(k: c_int) callconv(.c) void {
         }
         break :blk true;
     };
-    if (done) finishMedallion(u, 26) else vars.ancilla_step[u] = sb;
+    if (done) {
+        finishMedallion(u, 26);
+        medallionOpensEntrance(.bombos);
+    } else vars.ancilla_step[u] = sb;
     vars.bombos_var3.* -%= 1;
     if (vars.bombos_var3.* == 0) {
         vars.bombos_var2.* = 1;
@@ -3429,11 +3459,7 @@ pub export fn Ancilla1C_QuakeSpell(k: c_int) callconv(.c) void {
     finishMedallion(u, 255);
     vars.bg1_x_offset.* = 0;
     vars.bg1_y_offset.* = 0;
-    if (loPtr(vars.overworld_screen_index).* == 0x47 and vars.save_ow_event_info[0x47] & 0x20 == 0 and Ancilla_CheckForEntranceTrigger(3)) {
-        vars.trigger_special_entrance.* = 4;
-        vars.subsubmodule_index.* = 0;
-        loPtr(vars.R16).* = 0;
-    }
+    medallionOpensEntrance(.quake);
 }
 pub export fn QuakeSpell_ShakeScreen(k: c_int) callconv(.c) void {
     _ = k;
@@ -4368,11 +4394,15 @@ pub export fn Ancilla22_ItemReceipt(k: c_int) callconv(.c) void { // 88c38a
                     tables.kReceiveItemMsgs[it];
                 // A few say the wrong thing given from a chest.
                 if (rando_game.active()) msg = rando_receipt.message(it, @intCast(msg));
+                // A dungeon item names its dungeon (rando/dungeon_items.zig).
+                if (rando_game.active()) msg = rando_dungeon_items.message(it, @intCast(msg));
             }
             if (msg != -1) {
                 vars.dialogue_message_index.* = @intCast(msg);
                 if (msg == 0x70) vars.sound_effect_ambient.* = 9;
-                misc.Main_ShowTextMessage();
+                // alttpr.com's script blanks most item texts, which then
+                // aren't shown at all (misc.zig's skipsMessage).
+                if (vars.main_module_index.* == 14 or !misc.skipsMessage()) misc.Main_ShowTextMessage();
             }
             break :endif_1;
         }
@@ -4818,9 +4848,25 @@ pub export fn Ancilla43_GanonsTowerCutscene(k: c_int) callconv(.c) void { // 88c
             if (vars.ancilla_step[i] == 2) {
                 vars.breaktowerseal_var5.* -%= 1;
                 if (vars.breaktowerseal_var5.* == 0) {
-                    vars.trigger_special_entrance.* = 5;
-                    vars.subsubmodule_index.* = 0;
-                    loPtr(vars.R16).* = 0;
+                    if (@import("rando/inverted.zig").on()) {
+                        // Inverted: the seal's on the castle's door, which
+                        // just opens (rando/inverted.zig, z3randomizer's
+                        // GanonTowerAnimation).
+                        vars.sound_effect_2.* = 0x1b;
+                        vars.trigger_special_entrance.* = 0;
+                        vars.subsubmodule_index.* = 0;
+                        vars.nmi_disable_core_updates.* = 0;
+                        vars.flag_is_link_immobilized.* = 0;
+                        vars.flag_unk1.* = 0;
+                        vars.bg1_x_offset.* = 0;
+                        vars.bg1_y_offset.* = 0;
+                        vars.music_control.* = 2;
+                        vars.sound_effect_ambient.* = 9;
+                    } else {
+                        vars.trigger_special_entrance.* = 5;
+                        vars.subsubmodule_index.* = 0;
+                        loPtr(vars.R16).* = 0;
+                    }
                     vars.ancilla_step[i] +%= 1;
                 }
             } else {
@@ -4847,7 +4893,8 @@ pub export fn Ancilla43_GanonsTowerCutscene(k: c_int) callconv(.c) void { // 88c
         const astep = vars.ancilla_step[i];
         if (astep != 0) oam = GTCutscene_SparkleALot(oam);
 
-        var j: c_int = 6;
+        // As many as the seed's tower took, while randomized.
+        var j: c_int = rando_goals.sealCrystalsTop();
         while (j >= 0) : (j -= 1) {
             const u: usize = @intCast(j);
             if (vars.submodule_index.* == 0 and astep != 1 and vars.frame_counter.* & 1 == 0)
@@ -4897,7 +4944,7 @@ pub export fn GTCutscene_ActivateSparkle() callconv(.c) void { // 88cec7
         vars.breaktowerseal_sparkle_var1[u] = 0;
         vars.breaktowerseal_sparkle_var2[u] = 4;
         const r: i32 = misc.GetRandomNumber();
-        const b: usize = @intCast(k & 7);
+        const b: usize = rando_goals.sealSparkleCrystal(@intCast(k));
         const x = (@as(i32, vars.breaktowerseal_base_sparkle_x_hi[b]) << 8 |
             @as(i32, vars.breaktowerseal_base_sparkle_x_lo[b])) + (r >> 4);
         const y = (@as(i32, vars.breaktowerseal_base_sparkle_y_hi[b]) << 8 |
@@ -5144,7 +5191,7 @@ pub export fn Ancilla23_LinkPoof(k: c_int) callconv(.c) void { // 88d3bc
             if (vars.ancilla_step[i] == 0) {
                 vars.link_animation_steps.* = 0;
                 vars.link_visibility_status.* = 0;
-                vars.link_is_bunny.* = if (@as(u8, @truncate(vars.overworld_screen_index.*)) & 0x40 != 0) 1 else 0;
+                vars.link_is_bunny.* = if (!@import("rando/inverted.zig").homeWorld(@as(u8, @truncate(vars.overworld_screen_index.*)) & 0x40 != 0)) 1 else 0;
                 vars.link_is_bunny_mirror.* = vars.link_is_bunny.*;
                 if (vars.link_is_bunny.* != 0) {
                     load_gfx.LoadGearPalettes_bunny();
@@ -5492,7 +5539,9 @@ pub export fn Ancilla31_ByrnaSpark(k: c_int) callconv(.c) void { // 88dc70
             ByrnaSpark_Kill(i);
             return;
         }
-        vars.link_disable_sprite_damage.* = 1;
+        // Hard item functionality leaves Link open to harm, bar the spike
+        // rooms (rando/functionality.zig).
+        vars.link_disable_sprite_damage.* = @intFromBool(rando_fx.byrnaInvulnerable());
         vars.ancilla_aux_timer[i] -%= 1;
         if (vars.ancilla_aux_timer[i] == 0) {
             vars.ancilla_aux_timer[i] = 1;
@@ -6835,8 +6884,9 @@ pub export fn AncillaAdd_GraveStone(ain: u8, yin: u8) callconv(.c) void { // 899
 }
 
 pub export fn AncillaAdd_GTCutscene() callconv(.c) void { // 899b83
+    // The crystals the seed's tower takes, while randomized (rando/goals.zig).
     if ((vars.link_state_bits.* & 0x80 | vars.link_auxiliary_state.*) != 0 or
-        (vars.link_has_crystals.* & 0x7f) != 0x7f or
+        !rando_goals.towerOpens() or
         vars.save_ow_event_info[0x43] & 0x20 != 0) return;
 
     Ancilla_TerminateSparkleObjects();
@@ -6874,6 +6924,8 @@ pub export fn AncillaAdd_GTCutscene() callconv(.c) void { // 899b83
     vars.breaktowerseal_var3[5] = 54;
 
     Ancilla_SetXY(k, vars.link_x_coord.*, vars.link_y_coord.* -% 16);
+    // Inverted: the castle's door is open from now on (rando/inverted.zig).
+    @import("rando/inverted.zig").sealBroken();
 }
 
 pub export fn FireRodShot_BecomeSkullWoodsFire(k: c_int) callconv(.c) void { // 899c4f

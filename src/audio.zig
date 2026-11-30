@@ -242,7 +242,8 @@ pub export fn ZeldaMsuCueStillPlaying() callconv(.c) bool {
 pub export fn ZeldaGetEntranceMusicTrack(i: c_int) callconv(.c) u8 {
     const mp = &g_msu_player;
     const kEntranceData_musicTrack = g_asset_ptrs[27].?;
-    var rv = kEntranceData_musicTrack[@intCast(i)];
+    // A randomized dungeon's follows its prize (rando/prizes.zig).
+    var rv = @import("rando/prizes.zig").entranceMusic(@intCast(i), kEntranceData_musicTrack[@intCast(i)]);
 
     // For some entrances the original performs a fade out, while msu deluxe has new tracks.
     if (mp.state != kMsuState_Idle and (mp.enabled & kMsuEnabled_MsuDeluxe) != 0) {

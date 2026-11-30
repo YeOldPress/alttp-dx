@@ -1,6 +1,8 @@
 //! North West Light World: a port of VT's
 //! app/Region/Standard/LightWorld/NorthWest.php
-//! (github.com/sporchia/alttp_vt_randomizer, MIT). Its shops are left out.
+//! (github.com/sporchia/alttp_vt_randomizer, MIT), glitched routes and all,
+//! each gated on the glitch it takes (world.Config's canX switches). Its
+//! shops are left out.
 const r = @import("../rules.zig");
 
 pub const region = r.RegionRules{
@@ -25,10 +27,14 @@ fn masterSwordPedestal(w: *const r.World, it: *const r.Items) bool {
 }
 
 fn kingsTomb(w: *const r.World, it: *const r.Items) bool {
-    // VT's glitched routes are left out: no glitches.
+    const c = w.cfg;
     return it.has(.pegasus_boots) and
-        (it.canLiftDarkRocks() or
-            (it.has(.magic_mirror) and w.canEnter(.north_west_dark_world, it) and it.has(.moon_pearl)));
+        (c.canBootsClip() or
+            it.canLiftDarkRocks() or
+            c.canOneFrameClipOW() or
+            (c.canSuperSpeed() and it.canSpinSpeed()) or
+            (it.has(.magic_mirror) and w.canEnter(.north_west_dark_world, it) and
+                it.pearlOrOWYBA(c)));
 }
 
 fn pegasusRocks(w: *const r.World, it: *const r.Items) bool {
@@ -37,11 +43,20 @@ fn pegasusRocks(w: *const r.World, it: *const r.Items) bool {
 }
 
 fn magicBat(w: *const r.World, it: *const r.Items) bool {
-    // VT's glitched routes are left out: no glitches.
+    const c = w.cfg;
     return it.has(.powder) and
         (it.has(.hammer) or
-            (it.has(.magic_mirror) and it.has(.moon_pearl) and
-                it.canLiftDarkRocks() and w.canEnter(.north_west_dark_world, it)));
+            // Clipped onto the ledge, and transition-wrapped in.
+            (((c.canBootsClip() and it.has(.pegasus_boots)) or c.canOneFrameClipOW()) and
+                c.canTransitionWrapped() and
+                (it.has(.flippers) or c.canFakeFlipper())) or
+            (it.has(.magic_mirror) and
+                ((c.canMirrorWrap() and w.canEnter(.north_west_dark_world, it)) or
+                    (it.pearlOrOWYBA(c) and
+                        ((it.canLiftDarkRocks() and w.canEnter(.north_west_dark_world, it)) or
+                            (c.canSuperSpeed() and it.canSpinSpeed() and
+                                (it.has(.flippers) or c.canFakeFlipper()) and
+                                w.canEnter(.north_east_dark_world, it)))))));
 }
 
 fn sickKid(w: *const r.World, it: *const r.Items) bool {
@@ -55,8 +70,12 @@ fn lumberjackTree(w: *const r.World, it: *const r.Items) bool {
 }
 
 fn graveyardLedge(w: *const r.World, it: *const r.Items) bool {
-    // VT's glitched routes are left out: no glitches.
-    return it.has(.magic_mirror) and w.canEnter(.north_west_dark_world, it) and it.has(.moon_pearl);
+    const c = w.cfg;
+    return (c.canBootsClip() and it.has(.pegasus_boots)) or
+        (c.canSuperSpeed() and it.canSpinSpeed()) or
+        c.canOneFrameClipOW() or
+        (it.has(.magic_mirror) and w.canEnter(.north_west_dark_world, it) and
+            it.pearlOrOWYBA(c));
 }
 
 fn enter(w: *const r.World, it: *const r.Items) bool {

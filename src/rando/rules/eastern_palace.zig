@@ -38,9 +38,9 @@ fn boss(w: *const r.World, it: *const r.Items) bool {
     return it.canShootArrows(1) and
         (w.lamp(it) or (w.cfg.item_placement == .advanced and it.has(.fire_rod))) and
         it.has(.big_key_p1) and
-        r.canBeat(.armos_knights, w, it) and
-        (!w.cfg.wild_compasses or it.has(.compass_p1) or w.hasItemAt(.eastern_palace_boss, .compass_p1)) and
-        (!w.cfg.wild_maps or it.has(.map_p1) or w.hasItemAt(.eastern_palace_boss, .map_p1));
+        r.canBeat(w.boss(.eastern_palace), w, it) and
+        (!w.cfg.wildCompasses() or it.has(.compass_p1) or w.hasItemAt(.eastern_palace_boss, .compass_p1)) and
+        (!w.cfg.wildMaps() or it.has(.map_p1) or w.hasItemAt(.eastern_palace_boss, .map_p1));
 }
 
 fn bossFill(w: *const r.World, item: r.Item, it: *const r.Items) bool {

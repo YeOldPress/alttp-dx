@@ -14,8 +14,14 @@ const t = @import("sprite_main_tables.zig");
 const features = @import("features.zig");
 const achievements = @import("achievements.zig");
 const rando_game = @import("rando/game.zig");
+const rando_prizes = @import("rando/prizes.zig");
 const rando_npcs = @import("rando/npcs.zig");
+const rando_script = @import("rando/script.zig");
 const rando_minigames = @import("rando/minigames.zig");
+const rando_boss_arenas = @import("rando/boss_arenas.zig");
+const rando_enemies = @import("rando/enemies.zig");
+const rando_fx = @import("rando/functionality.zig");
+const rando_ponds = @import("rando/fairy_ponds.zig");
 const SpriteSpawnInfo = a.SpriteSpawnInfo;
 const PrepOamCoordsRet = a.PrepOamCoordsRet;
 const SpriteHitBox = a.SpriteHitBox;
@@ -511,6 +517,13 @@ fn setOamPlain_ex(p: [*]align(1) v.OamEnt, x: u16, y: u16, tile: u8, flags: u8, 
 // ---------------------------------------------------------------------------
 // from sprite_main.zig
 // ---------------------------------------------------------------------------
+/// The map icon stage the people who ask it go by: the file's, or while
+/// randomized the world's (rando/prizes.zig's mapIconStage, z3randomizer's
+/// GetMapMode at $05DDFE, $05EE25, $05F17D, $05FF7D and $0DC849).
+fn mapIconStage() u8 {
+    return rando_prizes.mapIconStage(v.savegame_map_icons_indicator.*, v.savegame_is_darkworld.* & 0x40 != 0);
+}
+
 pub export fn Sprite_PullSwitch_bounce(k: c_int) callconv(.c) void {
     if (v.sprite_type[ix_smz(k)] == 5 or v.sprite_type[ix_smz(k)] == 7) a.PullSwitch_FacingUp(k) else a.PullSwitch_FacingDown(k);
 }
@@ -642,6 +655,24 @@ pub export fn Sprite_WishPond3(k: c_int) callconv(.c) void {
         0 => {
             v.flag_is_link_immobilized.* = 0;
             if (v.sprite_delay_main[i] != 0 or a.Sprite_CheckIfLinkIsBusy()) return;
+            // While randomized the fairies take only bottles (z3randomizer's
+            // FairyPond_Init, rando/fairy_ponds.zig): touching the pond, the
+            // first empty bottle's thrown in as though chosen, or with none
+            // the fairy sends Link off to find one.
+            if (rando_ponds.restricted()) {
+                if (!a.Sprite_CheckDamageToLink_same_layer(k)) return;
+                if (rando_ponds.emptyBottle()) |bottle| {
+                    v.sprite_ai_state[i] = 2;
+                    v.link_direction_facing.* = 0;
+                    v.flag_is_link_immobilized.* = 1;
+                    v.choice_in_multiselect_box.* = bottle;
+                } else {
+                    v.sprite_ai_state[i] = 10;
+                    _ = a.Sprite_ShowMessageOnContact(k, rando_ponds.kMsgNoBottle);
+                }
+                v.sprite_head_dir[i] = 0;
+                return;
+            }
             if (a.Sprite_ShowMessageOnContact(k, 0x14a) & 0x100 != 0) {
                 v.sprite_ai_state[i] = 1;
                 a.Link_ResetProperties_A();
@@ -821,7 +852,12 @@ pub export fn Sprite_EE_MovableMantle(k: c_int) callconv(.c) void {
     if (a.Sprite_ReturnIfInactive(k) or !a.Sprite_CheckDamageToLink_same_layer(k)) return;
     a.Sprite_NullifyHookshotDrag();
     a.Sprite_RepelDash();
-    if (v.follower_indicator.* != 1 or v.link_item_torch.* == 0 or v.link_is_running.* != 0 or v.sprite_G[i] == 0x90 or sign8_smz(@as(c_int, v.link_actual_vel_x.*) - 24)) return;
+    // Randomized, the mantle moves without the lamp (the escape may not have
+    // one), and for Link alone once Zelda's rescued: z3randomizer's
+    // lampmantlecone.asm, CheckForZelda and the lamp check NOPed out.
+    const zelda = v.follower_indicator.* == 1 or (rando_game.active() and v.sram_progress_indicator.* >= 2);
+    const lamp = v.link_item_torch.* != 0 or rando_game.active();
+    if (!zelda or !lamp or v.link_is_running.* != 0 or v.sprite_G[i] == 0x90 or sign8_smz(@as(c_int, v.link_actual_vel_x.*) - 24)) return;
     v.which_starting_point.* = 4;
     v.sprite_subtype2[i] +%= 1;
     if (v.sprite_subtype2[i] & 1 == 0) v.sprite_G[i] +%= 1;
@@ -880,12 +916,135 @@ pub export fn ChainBallTrooper_Draw(k: c_int) callconv(.c) void {
     if (a.Sprite_PrepOamCoordOrDoubleRet(k, &info)) return;
     if (v.sprite_flags3[ix_smz(k)] & 0x10 != 0) a.SpriteDraw_Shadow_custom(k, &info, t.kSoldier_DrawShadow[v.sprite_D[ix_smz(k)]]);
 }
-pub export fn Sprite_6B_CannonTrooper(k: c_int) callconv(.c) void {
+pub export fn Sprite_6B_CannonTrooper(k: c_int) callconv(.c) void { // 85abe4
     if (v.sprite_C[ix_smz(k)] != 0) {
         a.Sprite_Cannonball(k);
         return;
     }
-    std.debug.assert(false); // The original reserves this sprite ID for cannonballs only.
+    // The game itself never places a 0x6B without sprite_C (its cannonballs
+    // are all the wall cannons'), so the decomp has no soldier here. Enemizer
+    // does place it (Cannon Soldier, in UsableEnemySprites), and the ROM has
+    // the whole soldier behind it, ported below.
+    if (!rando_enemies.shuffleOn()) {
+        std.debug.assert(false); // The original reserves this sprite ID for cannonballs only.
+        return;
+    }
+    CannonGuard_Main(k);
+}
+
+/// The ROM's cannon soldier, 85abec onwards (Sprite_6B_Cannonball's other
+/// half, in names.txt): stands, turns to Link, charges, fires a cannonball
+/// (a 0x6B with sprite_C set), is pushed back by it and walks back up.
+fn CannonGuard_Main(k: c_int) void {
+    const i = ix_smz(k);
+    const dir = v.sprite_D[i];
+    if (v.sprite_delay_aux1[i] != 0)
+        v.sprite_D[i] = t.kSoldier_DirectionLockSettings[dir];
+    SpriteDraw_CannonGuard(k);
+    v.sprite_D[i] = dir;
+    if (a.Sprite_ReturnIfInactive(k)) return;
+    _ = a.Sprite_CheckDamageToAndFromLink(k);
+    switch (v.sprite_ai_state[i]) {
+        0 => { // 85ac24
+            v.sprite_A[i] = 0;
+            if (v.sprite_delay_main[i] != 0) return;
+            v.sprite_ai_state[i] = 1;
+            v.sprite_delay_main[i] = 0x60;
+            CannonGuard_FaceLink(k);
+        },
+        1 => CannonGuard_Charge(k),
+        2 => { // CannonGuard_Fire, 85acf2
+            if (v.sprite_delay_main[i] == 0) {
+                v.sprite_ai_state[i] = 3;
+                v.sprite_delay_main[i] = 0x20;
+            }
+            v.sprite_x_vel[i] = byte(t.kCannonGuard_Fire_Xvel[v.sprite_D[i]]);
+            v.sprite_y_vel[i] = byte(t.kCannonGuard_Fire_Yvel[v.sprite_D[i]]);
+            a.Sprite_MoveXY(k);
+        },
+        3 => { // CannonGuard_Recoil, 85ad12
+            if (v.sprite_delay_main[i] == 0) {
+                v.sprite_ai_state[i] = 4;
+                v.sprite_delay_main[i] = 0x10;
+            }
+        },
+        4 => { // CannonGuard_Recover, 85ad28
+            if (v.sprite_delay_main[i] == 0) {
+                v.sprite_ai_state[i] = 0;
+                v.sprite_delay_main[i] = 0x80;
+            }
+            v.sprite_x_vel[i] = byte(t.kCannonGuard_Recover_Xvel[v.sprite_D[i]]);
+            v.sprite_y_vel[i] = byte(t.kCannonGuard_Recover_Yvel[v.sprite_D[i]]);
+            a.Sprite_MoveXY(k);
+            v.sprite_A[i] = v.frame_counter.* >> 2 & 1;
+        },
+        // The ROM's jump table has only these five; a sprite list can't
+        // set the state, so nothing else is reached.
+        else => {},
+    }
+}
+
+/// 85ac34: faces Link, and turning right round shows the sideways frame
+/// for 12 frames, as a soldier does.
+fn CannonGuard_FaceLink(k: c_int) void {
+    const i = ix_smz(k);
+    const old = v.sprite_D[i];
+    v.sprite_D[i] = a.Sprite_DirectionToFaceLink(k, null);
+    if (old != v.sprite_D[i] and (old ^ v.sprite_D[i]) & 2 == 0)
+        v.sprite_delay_aux1[i] = 12;
+}
+
+/// 85ac52: braced for the last 0x30 frames, then fires.
+fn CannonGuard_Charge(k: c_int) void {
+    const i = ix_smz(k);
+    const d = v.sprite_delay_main[i];
+    if (d == 0) {
+        CannonTrooper_SpawnCannonBall(k);
+        return;
+    }
+    v.sprite_A[i] = if (d < 0x30) 2 else 0;
+}
+
+/// 85ac7b: on to the firing state, and a cannonball out of the barrel.
+fn CannonTrooper_SpawnCannonBall(k: c_int) void {
+    const i = ix_smz(k);
+    v.sprite_ai_state[i] = 2;
+    v.sprite_delay_main[i] = 4;
+    var info: SpriteSpawnInfo = undefined;
+    const j = a.Sprite_SpawnDynamically(k, 0x6b, &info);
+    if (j < 0) return;
+    const n = ix_smz(j);
+    a.SpriteSfx_QueueSfx3WithPan(k, 7);
+    v.sprite_C[n] = 1;
+    const d = v.sprite_D[i];
+    a.Sprite_SetX(j, info.r0_x +% word(t.kCannonGuard_Spawn_X[d]));
+    a.Sprite_SetY(j, info.r2_y +% word(t.kCannonGuard_Spawn_Y[d]));
+    v.sprite_x_vel[n] = byte(t.kCannonGuard_Spawn_Xvel[d]);
+    v.sprite_y_vel[n] = byte(t.kCannonGuard_Spawn_Yvel[d]);
+    v.sprite_flags2[n] = (v.sprite_flags2[n] & 0xf0) | 1;
+    v.sprite_flags3[n] |= 0x47;
+    v.sprite_defl_bits[n] |= 0x44;
+    v.sprite_delay_main[n] = 32;
+}
+
+/// 85aef9: five tiles a frame, the last first. The cannon's own tiles
+/// (0x24 to 0x28) always take palette 3.
+fn SpriteDraw_CannonGuard(k: c_int) void {
+    const i = ix_smz(k);
+    var info: PrepOamCoordsRet = undefined;
+    if (a.Sprite_PrepOamCoordOrDoubleRet(k, &info)) return;
+    const base = @as(usize, t.kCannonGuard_Draw_Frame[v.sprite_D[i]] +% v.sprite_A[i]) * 5;
+    var p = oamPtr_smz();
+    var n: usize = 5;
+    while (n != 0) {
+        n -= 1;
+        const j = base + n;
+        const ch = t.kCannonGuard_Draw_Char[j];
+        var flags = t.kCannonGuard_Draw_Flags[j] | info.flags;
+        if (ch -% 0x24 < 5) flags = flags & 0xf1 | 0x06;
+        setOam_smz(p, info.x +% word(t.kCannonGuard_Draw_X[j]), info.y +% word(t.kCannonGuard_Draw_Y[j]), ch, flags, t.kCannonGuard_Draw_Big[j]);
+        p += 1;
+    }
 }
 pub export fn Bee_PutInBottle(k: c_int) callconv(.c) void {
     const i = ix_smz(k);
@@ -3485,7 +3644,8 @@ pub export fn Sprite_SpawnPoofGarnish(j: c_int) callconv(.c) void {
 
 pub export fn Sprite_6C_MirrorPortal(k: c_int) callconv(.c) void {
     const i = ix_p2(k);
-    if (v.savegame_is_darkworld.* != 0) {
+    // The portal stays in Link's home world (rando/inverted.zig).
+    if (!@import("rando/inverted.zig").homeWorld(v.savegame_is_darkworld.* != 0)) {
         v.sprite_state[i] = 0;
     } else {
         if (@as(u8, @truncate(v.overworld_screen_index.*)) >= 0x80)
@@ -3771,7 +3931,9 @@ pub export fn Sprite_E3_Fairy(k: c_int) callconv(.c) void {
             if (v.sprite_delay_aux4[i] == 0) {
                 if (a.Sprite_CheckDamageToLink(k)) {
                     a.Sprite_HandleAbsorptionByPlayer(k);
-                } else if (a.Sprite_CheckDamageFromLink(k) & kCheckDamageFromPlayer_Ne != 0) {
+                } else if (a.Sprite_CheckDamageFromLink(k) & kCheckDamageFromPlayer_Ne != 0 and
+                    rando_fx.catchableFairies())
+                {
                     v.sprite_ai_state[i] +%= 1;
                     a.Sprite_ShowMessageUnconditional(0xc9);
                     return;
@@ -4727,7 +4889,7 @@ pub export fn Sprite_A3_KholdstareShell(k: c_int) callconv(.c) void {
         return;
     var pt: a.PointU8 = undefined;
     _ = a.Sprite_DirectionToFaceLink(k, &pt);
-    if (pt.x +% 32 < 64 and pt.y +% 32 < 64) {
+    if (pt.x +% 32 < 64 and pt.y +% 32 < 64 and rando_boss_arenas.shellTouchesLink(k)) {
         a.Sprite_NullifyHookshotDrag();
         a.Sprite_RepelDash();
     }
@@ -7179,6 +7341,8 @@ pub export fn Faerie_HandleMovement(k: c_int) callconv(.c) void {
 pub export fn Sprite_BA_Whirlpool(k: c_int) callconv(.c) void {
     const i = ix(k);
     if (@as(u8, @truncate(v.overworld_screen_index.*)) == 0x1b) {
+        // Inverted has no warp under the castle's gate (rando/inverted.zig).
+        if (@import("rando/inverted.zig").on()) return;
         var info: PrepOamCoordsRet = undefined;
         a.Sprite_PrepOamCoord(k, &info);
         if (a.Sprite_ReturnIfInactive(k))
@@ -7228,12 +7392,24 @@ pub export fn Sprite_BB_Shopkeeper(k: c_int) callconv(.c) void {
         11 => a.ShopItem_Arrows(k),
         12 => a.ShopItem_Bombs(k),
         13 => a.ShopItem_Bee(k),
+        // Retro's wares (rando/shop_sprite.zig).
+        14...16 => @import("rando/shop_sprite.zig").ware(k),
         else => {},
     }
 }
 
 pub export fn Shopkeeper_StandardClerk(k: c_int) callconv(.c) void {
     const i = ix(k);
+    // Retro's shops and take-any caves: an old man in a take-any, and the
+    // clerk says nothing in either (rando/shop_sprite.zig).
+    const shop = @import("rando/shop_sprite.zig");
+    if (shop.takeAny()) {
+        shop.drawOldMan(k);
+        if (a.Sprite_ReturnIfInactive(k))
+            return;
+        a.Sprite_BehaveAsBarrier(k);
+        return;
+    }
     if (v.is_in_dark_world.* != 0) {
         a.Oam_AllocateDeferToPlayer(k);
         a.SpriteDraw_SingleLarge(k);
@@ -7249,6 +7425,7 @@ pub export fn Shopkeeper_StandardClerk(k: c_int) callconv(.c) void {
         v.sprite_graphics[i] = @truncate(v.frame_counter.* >> 4 & 1);
     }
     a.Sprite_BehaveAsBarrier(k);
+    if (shop.custom()) return;
     const msg: u16 = if (v.is_in_dark_world.* == 0) 0x165 else 0x15f;
     _ = a.Sprite_ShowSolicitedMessage(k, msg);
     if (v.sprite_ai_state[i] == 0 and (v.cur_sprite_y.* +% 0x60) >= v.link_y_coord.*) {
@@ -7409,8 +7586,16 @@ pub export fn Sprite_BombShop_Clerk(k: c_int) callconv(.c) void {
             a.SpriteSfx_QueueSfx3WithPan(k, 0x12);
         }
     }
-    const flag = (v.link_has_crystals.* & 5) == 5 and (v.sram_progress_indicator_3.* & 32) != 0;
-    _ = a.Sprite_ShowSolicitedMessage(k, if (flag) 0x118 else 0x117);
+    if (rando_script.on()) {
+        // alttpr.com's script: the big bomb's line on Crystals 5 and 6
+        // alone (z3randomizer's DialogBombShopGuy), and talking shows their
+        // dungeons on the map.
+        const r = @import("sprite.zig").Sprite_ShowSolicitedMessageAlt(k, 0x117, rando_script.bombShopSays());
+        if (r & 0x100 != 0) @import("rando/texts.zig").revealPrizes(@import("rando/hints.zig").kMsgBombShop);
+    } else {
+        const flag = (v.link_has_crystals.* & 5) == 5 and (v.sram_progress_indicator_3.* & 32) != 0;
+        _ = a.Sprite_ShowSolicitedMessage(k, if (flag) 0x118 else 0x117);
+    }
     a.Sprite_BehaveAsBarrier(k);
 }
 
@@ -7520,6 +7705,9 @@ pub export fn SpriteModule_Initialize(k: c_int) callconv(.c) void {
     const i = ix(k);
     a.SpritePrep_LoadProperties(k);
     v.sprite_state[i] +%= 1;
+    // With enemy shuffle sprite 0xB8 is a Mimic (rando/enemies.zig).
+    if (v.sprite_type[i] == 0xb8 and rando_enemies.mimicOn())
+        return rando_enemies.prepMimic(i, &a.SpritePrep_LoadProperties);
     t.kSpritePrep_Main[v.sprite_type[i]].?(k);
 }
 
@@ -7669,6 +7857,9 @@ pub export fn SpritePrep_Octoballoon(k: c_int) callconv(.c) void {
 
 pub export fn SpritePrep_AgahnimsBarrier(k: c_int) callconv(.c) void {
     const i = ix(k);
+    // Inverted has no barrier at the castle's tower (rando/inverted.zig).
+    if (@import("rando/inverted.zig").on())
+        v.save_ow_event_info[@as(u8, @truncate(v.overworld_screen_index.*))] |= 0x40;
     if (v.save_ow_event_info[@as(u8, @truncate(v.overworld_screen_index.*))] & 0x40 != 0)
         v.sprite_graphics[i] = 4;
     a.SpritePrep_MoveDown_8px_Right8px(k);
@@ -7952,6 +8143,8 @@ pub export fn SpritePrep_Shopkeeper(k: c_int) callconv(.c) void {
     v.sprite_flags2[i] |= 2;
     v.sprite_oam_flags[i] |= 12;
     v.sprite_flags3[i] |= 16;
+    // Retro's shops and take-any caves sell their own (rando/shop_sprite.zig).
+    if (@import("rando/shop_sprite.zig").prep(k)) return;
     const room: u8 = @truncate(v.dungeon_room_index.*);
     switch (FindInByteArray(&t.kShopKeeperWhere, room, 13)) {
         0 => {
@@ -8069,7 +8262,7 @@ pub export fn Sprite_TroughBoy(k: c_int) callconv(.c) void {
     _ = a.Sprite_TrackBodyToHead(k);
     v.sprite_head_dir[i] = a.Sprite_DirectionToFaceLink(k, null) ^ 3;
 
-    if (v.savegame_map_icons_indicator.* < 3) {
+    if (mapIconStage() < 3) {
         if ((a.Sprite_ShowSolicitedMessage(k, 0x147) & 0x100) != 0)
             v.savegame_map_icons_indicator.* = 2;
     } else {
@@ -8110,7 +8303,8 @@ pub export fn BottleMerchant_BuyFish(k: c_int) callconv(.c) void {
     v.tmp_counter.* = 4;
     while (true) {
         const m: usize = v.tmp_counter.*;
-        const j = a.Sprite_SpawnDynamically(k, t.kBottleVendor_FishRewardType[m], &info);
+        // Under the rupee bow, his ten arrows are a red rupee (rando/retro.zig).
+        const j = a.Sprite_SpawnDynamically(k, @import("rando/retro.zig").arrowDrop(.fish, m, t.kBottleVendor_FishRewardType[m]), &info);
         if (j < 0)
             return;
         const ju = ix(j);
@@ -8356,7 +8550,8 @@ pub export fn Sprite_ReturnIfBossFinished(k: c_int) callconv(.c) bool {
     var n: isize = 15;
     while (n >= 0) : (n -= 1) {
         const j: usize = @intCast(n);
-        if (sprite_tables.kSpriteInit_BumpDamage[v.sprite_type[j]] & 0x10 == 0)
+        // Enemy damage rewrites the table this reads (rando/enemies.zig).
+        if (@import("rando/enemies.zig").bumpDamage(v.sprite_type[j]) & 0x10 == 0)
             v.sprite_state[j] = 0;
     }
     return false;
@@ -8616,7 +8811,8 @@ pub export fn SpritePrep_Agahnim(k: c_int) callconv(.c) void {
     v.sprite_graphics[i] = 0;
     v.sprite_D[i] = 3;
     a.SpritePrep_MoveDown_8px_Right8px(k);
-    v.sprite_oam_flags[i] = t.kAgahnim_OamFlags[v.is_in_dark_world.*];
+    // Randomized: which Agahnim by the room (rando/bugfixes.zig).
+    v.sprite_oam_flags[i] = t.kAgahnim_OamFlags[@import("rando/bugfixes.zig").agahnimIndex() orelse v.is_in_dark_world.*];
 }
 
 pub export fn SpritePrep_DoNothingG(k: c_int) callconv(.c) void {
@@ -10371,7 +10567,9 @@ pub export fn Smithy_Frog(k: c_int) callconv(.c) void {
     }
     if (v.sprite_ai_state[i] == 0) {
         v.sprite_D[i] = 1;
-        if ((a.Sprite_ShowSolicitedMessage(k, 0xe1) & 0x100) != 0)
+        // Inverted: he talks as soon as he's touched (rando/inverted.zig, VT's
+        // frog pickup on contact).
+        if (((if (@import("rando/inverted.zig").on()) a.Sprite_ShowMessageOnContact(k, 0xe1) else a.Sprite_ShowSolicitedMessage(k, 0xe1)) & 0x100) != 0)
             v.sprite_ai_state[i] = 1;
     } else {
         v.follower_indicator.* = 7;
@@ -10666,7 +10864,9 @@ pub export fn MagicShopAssistant_SpawnPowder(k: c_int) callconv(.c) void {
     // Randomized, the powder's spot is done once its item's taken
     // (rando/npcs.zig), not once Link has powder from anywhere.
     const taken = if (rando_game.active()) rando_npcs.given(.potion_shop) else v.link_item_mushroom.* == 2;
-    if (v.flag_overworld_area_did_change.* == 0 or taken)
+    // With the potion shop moved by entrance shuffle, no leaving the area
+    // first (ER's powder patch, rando/er/engine.zig).
+    if ((v.flag_overworld_area_did_change.* == 0 and !@import("rando/er/engine.zig").powderPatch()) or taken)
         return;
     if (v.save_dung_info[0x109] & 0x80 != 0) {
         var info: SpriteSpawnInfo = undefined;
@@ -10861,22 +11061,33 @@ pub export fn Sprite_Sahasrahla(k: c_int) callconv(.c) void {
 pub export fn Sasha_Idle(k: c_int) callconv(.c) void {
     const i = ix(k);
     if (v.link_which_pendants.* & 4 == 0) {
-        if ((a.Sprite_ShowSolicitedMessage(k, 0x32) & 0x100) != 0)
+        if ((sashaSolicit(k, 0x32) & 0x100) != 0)
             v.sprite_ai_state[i] = 1;
     } else if (if (rando_game.active()) !rando_npcs.given(.sahasrahla) else v.link_item_boots.* == 0) {
-        const m: u16 = if (v.savegame_map_icons_indicator.* >= 3) 0x38 else 0x39;
-        if ((a.Sprite_ShowSolicitedMessage(k, m) & 0x100) != 0)
+        const m: u16 = if (mapIconStage() >= 3) 0x38 else 0x39;
+        if ((sashaSolicit(k, m) & 0x100) != 0)
             v.sprite_ai_state[i] = 2;
     } else if (v.link_item_ice_rod.* == 0) {
-        _ = a.Sprite_ShowSolicitedMessage(k, 0x37);
+        _ = sashaSolicit(k, 0x37);
     } else if ((v.link_which_pendants.* & 7) != 7) {
-        _ = a.Sprite_ShowSolicitedMessage(k, 0x34);
+        _ = sashaSolicit(k, 0x34);
     } else if (v.link_sword_type.* < 2) {
-        _ = a.Sprite_ShowSolicitedMessage(k, 0x30);
+        _ = sashaSolicit(k, 0x30);
     } else {
-        _ = a.Sprite_ShowSolicitedMessage(k, 0x31);
+        _ = sashaSolicit(k, 0x31);
     }
     v.sprite_graphics[i] = @truncate(v.frame_counter.* >> 5 & 1);
+}
+
+/// Sahasrahla's lines. With alttpr.com's script (rando/script.zig) he says
+/// none of them (z3randomizer's DialogSahasrahla: with the green pendant
+/// his master sword line, which VT blanks), and talking to him shows the
+/// green pendant's dungeon on the map; his errand still follows his first.
+fn sashaSolicit(k: c_int, msg: u16) c_int {
+    if (!rando_script.on()) return a.Sprite_ShowSolicitedMessage(k, msg);
+    const r = @import("sprite.zig").Sprite_ShowSolicitedMessageAlt(k, msg, rando_script.sahasrahlaSays());
+    if (r & 0x100 != 0) @import("rando/texts.zig").revealPrizes(@import("rando/hints.zig").kMsgSahasrahlaCourage);
+    return r;
 }
 
 pub export fn Sprite_DustCloud(k: c_int) callconv(.c) void {
@@ -10998,7 +11209,7 @@ pub export fn Sprite_HeartPiece(k: c_int) callconv(.c) void {
 var g_standing_tiles: [57][0x80]u8 = undefined;
 var g_standing_tiles_ready: [57]bool = @splat(false);
 
-fn StandingItem_Tiles(gfx: u8) *const [0x80]u8 {
+pub fn StandingItem_Tiles(gfx: u8) *const [0x80]u8 {
     const dst = &g_standing_tiles[gfx];
     if (g_standing_tiles_ready[gfx]) return dst;
     // DecodeAnimatedSpriteTile_variable, into buffers of its own rather than
@@ -11021,7 +11232,9 @@ fn StandingItem_ShowTiles(item: u8) void {
     for (v.ancilla_type[0..10]) |ty| {
         if (ty == 0x22 or ty == 0x28 or ty == 0x29 or ty == 0x42) return;
     }
-    @memcpy(v.g_ram[0xbd40..0xbdc0], StandingItem_Tiles(misc.kReceiveItemGfx[item]));
+    // The goal items have a graphic of their own (rando/goals.zig).
+    const tiles = @import("rando/goals.zig").receiptTiles(item) orelse StandingItem_Tiles(misc.kReceiveItemGfx[item]);
+    @memcpy(v.g_ram[0xbd40..0xbdc0], tiles);
 }
 
 const kStandingItem_WideDmd = [1]a.DrawMultipleData{
@@ -12394,7 +12607,7 @@ pub export fn Priest_Chillin(k: c_int) callconv(.c) void {
     v.sprite_head_dir[i] = a.Sprite_DirectionToFaceLink(k, null) ^ 3;
     const m: u16 = if (v.link_which_pendants.* & 7 == 7)
         0x1a
-    else if (v.savegame_map_icons_indicator.* >= 3)
+    else if (mapIconStage() >= 3)
         0x19
     else
         0x16;
@@ -12490,6 +12703,9 @@ pub export fn Uncle_InPassage(k: c_int) callconv(.c) void {
             // Randomized: the uncle's placed item instead (rando/npcs.zig);
             // sram_progress_flags 0x01, set below, still says he's given it.
             a.Link_ReceiveItem(rando_npcs.take(.links_uncle) orelse 0, 0);
+            // Standard: what it fights with comes with ammunition
+            // (rando/standard.zig).
+            @import("rando/standard.zig").onUncleItem();
             v.sprite_ai_state[i] +%= 1;
             v.sprite_graphics[i] = 1;
             v.which_starting_point.* = 3;
@@ -13083,7 +13299,7 @@ pub export fn Zelda_AtSanctuary(k: c_int) callconv(.c) void {
     v.sprite_head_dir[i] = a.Sprite_DirectionToFaceLink(k, null) ^ 3;
     const m: u16 = if (v.link_which_pendants.* & 7 == 7)
         0x27
-    else if (v.savegame_map_icons_indicator.* >= 3)
+    else if (mapIconStage() >= 3)
         0x26
     else
         0x1e;
@@ -13201,6 +13417,7 @@ pub export fn Sprite_HeartContainer(k: c_int) callconv(.c) void {
     const placed: ?u8 = if (v.sprite_A[i] != 0) randoBossDrop() else null;
     if (v.sprite_G[i] == 0) {
         if (placed == null) a.DecodeAnimatedSpriteTile_variable(3);
+        rando_boss_arenas.placeHeartContainer(i);
         a.Sprite_Get16BitCoords(k);
         v.sprite_G[i] = 1;
     }
@@ -13312,10 +13529,15 @@ pub export fn BombosTablet(k: c_int) callconv(.c) void {
         v.player_handler_timer.* = 0;
         v.link_position_mode.* = 32;
         v.sound_effect_1.* = 0;
-        if (!sign8(v.link_sword_type.*) and v.link_sword_type.* >= 2) {
+        // Swordless, the hammer opens it (rando/functionality.zig).
+        const sword = rando_fx.tabletSword(v.link_sword_type.*);
+        if (!sign8(sword) and sword >= 2) {
             v.sprite_ai_state[i] +%= 1;
             a.BombosTablet_StartCutscene();
             v.sprite_delay_main[i] = 64;
+            // alttpr.com's script: read as it opens, it says nothing
+            // (z3randomizer's DialogBombosTablet).
+            if (rando_script.on()) return;
         }
     }
     a.Sprite_ShowMessageUnconditional(t.kMedallionTabletMsg[j]);
@@ -13340,10 +13562,14 @@ pub export fn EtherTablet(k: c_int) callconv(.c) void {
         v.player_handler_timer.* = 0;
         v.link_position_mode.* = 32;
         v.sound_effect_1.* = 0;
-        if (!sign8(v.link_sword_type.*) and v.link_sword_type.* >= 2) {
+        // Swordless, the hammer opens it (rando/functionality.zig).
+        const sword = rando_fx.tabletSword(v.link_sword_type.*);
+        if (!sign8(sword) and sword >= 2) {
             v.sprite_ai_state[i] +%= 1;
             a.EtherTablet_StartCutscene();
             v.sprite_delay_main[i] = 64;
+            // As the Bombos tablet (DialogEtherTablet).
+            if (rando_script.on()) return;
         }
     }
     a.Sprite_ShowMessageUnconditional(t.kMedallionTabletEtherMsg[j]);
@@ -13361,8 +13587,9 @@ pub export fn Sprite_DashItem(k: c_int) callconv(.c) void {
 pub export fn Sprite_BonkKey(k: c_int) callconv(.c) void {
     const i = ix(k);
     // While randomized, the torch's placed item (rando/drops.zig). A small
-    // key is the game's own, for whichever dungeon this is.
-    const placed: ?u8 = if (rando_drops.dashGive(v.dungeon_room_index.*)) |j| (if (j == 0x24) null else j) else null;
+    // key is the game's own, for whichever dungeon this is, unless it's
+    // another dungeon's (rando/dungeon_items.zig).
+    const placed: ?u8 = if (rando_drops.dashGive(v.dungeon_room_index.*)) |j| (if (@import("rando/dungeon_items.zig").homeKey(j)) null else j) else null;
     // Centered on the key, which is 8 pixels wide.
     if (placed) |j| randoItemDraw(k, j, -4) else a.Sprite_DrawThinAndTall(k);
     if (a.Sprite_ReturnIfInactive(k)) return;
@@ -14220,14 +14447,13 @@ pub export fn Sprite_3A_MagicBat(k: c_int) callconv(.c) void {
             if (v.sprite_delay_aux1[i] == 0) {
                 // Randomized: his placed item, with its own text, instead of
                 // halving Link's magic (z3randomizer's GetMagicBatItem).
-                // His line first, as z3randomizer has it, where it can be
-                // written about that item (rando/texts.zig, the US text);
-                // the game's own, about halving it, otherwise goes unsaid.
+                // His line first, as z3randomizer has it, written about that
+                // item (rando/texts.zig, in the US text whatever the
+                // language, as messaging.zig shows the randomizer's lines).
                 const placed = rando_npcs.take(.magic_bat);
                 const rando_texts = @import("rando/texts.zig");
                 if (placed) |r| rando_texts.note(0x111, r);
-                const says = placed == null or
-                    (@import("messaging.zig").textIsUs() and rando_texts.rewrites(0x111));
+                const says = placed == null or rando_texts.rewrites(0x111);
                 if (says) a.Sprite_ShowMessageUnconditional(0x111);
                 a.Palette_Restore_BG_And_HUD();
                 v.flag_update_cgram_in_nmi.* +%= 1;
@@ -14319,6 +14545,8 @@ pub export fn Sprite_78_MrsSahasrahla(k: c_int) callconv(.c) void {
 
 pub export fn Sprite_16_Elder_bounce(k: c_int) callconv(.c) void {
     const i = ix(k);
+    // The Elder in the castle's courtyard is Murahdahla (rando/goals.zig).
+    if (@import("rando/goals.zig").isMurahdahla()) return Murahdahla(k);
     a.Elder_Draw(k);
     if (a.Sprite_ReturnIfInactive(k)) return;
     a.Sprite_BehaveAsBarrier(k);
@@ -14327,6 +14555,32 @@ pub export fn Sprite_16_Elder_bounce(k: c_int) callconv(.c) void {
         1 => a.Sprite_Aginah(k),
         else => {},
     }
+}
+
+/// Murahdahla's two frames of head and body (z3randomizer's elder.asm,
+/// Elder_Draw), drawn from the sprite sheets in palette 3.
+const kMurahdahla_Dmd = [4]a.DrawMultipleData{
+    .{ .x = 0, .y = -9, .char_flags = 0x00c6, .ext = 2 },
+    .{ .x = 0, .y = 0, .char_flags = 0x00c8, .ext = 2 },
+    .{ .x = 0, .y = -8, .char_flags = 0x00c6, .ext = 2 },
+    .{ .x = 0, .y = 0, .char_flags = 0x40ca, .ext = 2 },
+};
+
+/// Murahdahla, the brother who reassembles the Triforce pieces, in the
+/// castle's courtyard while Triforce Hunt's are turned in to him
+/// (z3randomizer's NewElderCode): Link can't walk through him, and talked
+/// to he says how many it takes, and with them all it's the goal.
+fn Murahdahla(k: c_int) void {
+    const i = ix(k);
+    const goals = @import("rando/goals.zig");
+    v.sprite_oam_flags[i] = 7;
+    var info: PrepOamCoordsRet = undefined;
+    a.Sprite_DrawMultiplePlayerDeferred(k, &kMurahdahla_Dmd[@as(usize, v.sprite_graphics[i] & 1) * 2], 2, &info);
+    a.SpriteDraw_Shadow(k, &info);
+    if (a.Sprite_ReturnIfInactive(k)) return;
+    a.Sprite_BehaveAsBarrier(k);
+    if ((a.Sprite_ShowSolicitedMessage(k, goals.kMsgMurahdahla) & 0x100) != 0) goals.turnIn();
+    v.sprite_graphics[i] = @truncate(v.frame_counter.* >> 5 & 1);
 }
 
 pub export fn SpritePrep_HeartPiece(k: c_int) callconv(.c) void {
@@ -14614,9 +14868,12 @@ pub export fn Sprite_HappinessPond(k: c_int) callconv(.c) void {
         7 => {
             v.sprite_ai_state[i] = if (v.choice_in_multiselect_box.* == 0) 8 else 12;
         },
+        // Upgrades the seed's pond doesn't sell (Retro's arrows, the hard
+        // pools' everything) give the rupees back, as a full one does
+        // (rando/retro.zig).
         8 => {
             const n: usize = @as(usize, v.link_bomb_upgrades.*) + 1;
-            if (n != 8) {
+            if (n != 8 and @import("rando/retro.zig").pondSells(.bombs)) {
                 v.link_bomb_upgrades.* = @truncate(n);
                 v.link_bomb_filler.* = t.kMaxBombsForLevelHex[n];
                 v.dialogue_number[0] = v.link_bomb_filler.*;
@@ -14653,7 +14910,7 @@ pub export fn Sprite_HappinessPond(k: c_int) callconv(.c) void {
         },
         12 => {
             const n: usize = @as(usize, v.link_arrow_upgrades.*) + 1;
-            if (n != 8) {
+            if (n != 8 and @import("rando/retro.zig").pondSells(.arrows)) {
                 v.link_arrow_upgrades.* = @truncate(n);
                 v.link_arrow_filler.* = t.kMaxArrowsForLevelHex[n];
                 v.dialogue_number[0] = v.link_arrow_filler.*;
@@ -15090,7 +15347,7 @@ pub export fn FortuneTeller_PerformPseudoScience(k: c_int) callconv(.c) void {
     var slots = [2]u8{ 0, 0 };
     var n: usize = 0;
     fill: {
-        if (v.savegame_map_icons_indicator.* < 3) break :fill;
+        if (mapIconStage() < 3) break :fill;
         if (v.link_item_book_of_mudora.* == 0) {
             slots[n] = 2;
             n += 1;
@@ -15661,7 +15918,10 @@ pub export fn Swamola_Draw(k: c_int) callconv(.c) void {
 
 pub export fn SpritePrep_Blind_PrepareBattle(k: c_int) callconv(.c) void {
     const i = ix(k);
-    if (v.follower_indicator.* != 6 and v.dung_savegame_state_bits.* & 0x2000 != 0) {
+    // With boss shuffle Blind doesn't wait for the maiden (rando/boss_arenas.zig).
+    if (rando_boss_arenas.blindFightsAtOnce() or
+        (v.follower_indicator.* != 6 and v.dung_savegame_state_bits.* & 0x2000 != 0))
+    {
         v.sprite_delay_aux2[i] = 96;
         v.sprite_C[i] = 1;
         v.sprite_D[i] = 2;
@@ -16377,6 +16637,7 @@ pub export fn Sprite_CB_TrinexxRockHead(k: c_int) callconv(.c) void {
     }
     v.TM_copy.* = 0x17;
     v.TS_copy.* = 0;
+    rando_boss_arenas.trinexxShellGfx();
     a.SpriteDraw_TrinexxRockHeadAndBody(k);
     if (a.Sprite_ReturnIfInactive(k)) return;
 
@@ -17438,8 +17699,10 @@ pub export fn Thief_SpillItems(k: c_int) callconv(.c) void {
     v.tmp_counter.* = 5;
     while (true) {
         v.byte_7E0FB6.* = a.GetRandomNumber() & 3;
+        // Under Retro's rupee bow the arrows are the quiver, which no thief
+        // takes (rando/retro.zig).
         const have: u16 = if (v.byte_7E0FB6.* == 1)
-            v.link_num_arrows.*
+            (if (@import("rando/retro.zig").rupeeBow()) 0 else v.link_num_arrows.*)
         else if (v.byte_7E0FB6.* == 2)
             v.link_item_bombs.*
         else
@@ -17902,8 +18165,10 @@ pub export fn GiantMoldorm_Draw(k: c_int) callconv(.c) void {
     if (a.Sprite_PrepOamCoordOrDoubleRet(k, &info)) return;
     v.sprite_oam_flags[i] = 11;
     SpriteDraw_Moldorm_Eyeballs(k, &info);
-    v.oam_cur_ptr.* +%= 8;
-    v.oam_ext_cur_ptr.* +%= 2;
+    // Two eyes, or Enemizer's count of them (rando/enemies.zig).
+    const eyes: u16 = @as(u16, rando_enemies.moldormEyes()) + 1;
+    v.oam_cur_ptr.* +%= 4 * eyes;
+    v.oam_ext_cur_ptr.* +%= eyes;
 
     const h: usize = v.sprite_subtype2[i] & 0x7f;
     v.moldorm_x_lo[h] = v.sprite_x_lo[i];
@@ -17985,7 +18250,8 @@ pub export fn SpriteDraw_Moldorm_Eyeballs(k: c_int, info: *PrepOamCoordsRet) cal
     var oam = oamPtr();
     const r7: c_int = if (v.sprite_F[i] != 0) v.frame_counter.* else 0;
     var r6: c_int = @as(c_int, v.sprite_D[i]) - 1;
-    var n: c_int = 1;
+    // Enemizer's BootlegMagic gives Moldorm 1 to 8 eyes (rando/enemies.zig).
+    var n: c_int = rando_enemies.moldormEyes();
     while (n >= 0) : ({
         n -= 1;
         oam += 1;
@@ -18019,6 +18285,7 @@ pub export fn Vitreous_SpawnSmallerEyes(k: c_int) callconv(.c) void {
         v.sprite_state[j] = 9;
         v.sprite_type[j] = 0xbe;
         a.SpritePrep_LoadProperties(n);
+        rando_boss_arenas.vitreousEye(j);
         v.sprite_floor[j] = 0;
         a.Sprite_SetX(n, info.r0_x +% s16(t.kVitreous_SpawnSmallerEyes_X[e]));
         a.Sprite_SetY(n, info.r2_y +% s16(t.kVitreous_SpawnSmallerEyes_Y[e]) +% 32);
@@ -18383,10 +18650,19 @@ pub export fn Sprite_EvilBarrier(k: c_int) callconv(.c) void {
     }
 }
 
+/// The Evil Barrier with its tiles where Murahdahla's sprite sheet has
+/// them (rando/goals.zig).
+const kEvilBarrierMurahdahla_Dmd = blk: {
+    var d = t.kEvilBarrier_Dmd;
+    for (&d) |*e| e.char_flags = (e.char_flags & 0xff00) | @import("rando/goals.zig").barrierTile(@truncate(e.char_flags));
+    break :blk d;
+};
+
 pub export fn EvilBarrier_Draw(k: c_int) callconv(.c) void {
     const i = ix(k);
     v.cur_sprite_y.* +%= 8;
-    a.Sprite_DrawMultiple(k, &t.kEvilBarrier_Dmd[@as(usize, v.sprite_graphics[i]) * 9], 9, null);
+    const dmd = if (@import("rando/goals.zig").barrierOnMurahdahlaSheet()) &kEvilBarrierMurahdahla_Dmd else &t.kEvilBarrier_Dmd;
+    a.Sprite_DrawMultiple(k, &dmd[@as(usize, v.sprite_graphics[i]) * 9], 9, null);
     a.Sprite_Get16BitCoords(k);
 }
 
@@ -19293,7 +19569,8 @@ pub export fn Sprite_AA_Pikit(k: c_int) callconv(.c) void {
                     else
                         v.sprite_G[i] = 0;
                 } else if (j == 2) {
-                    if (v.link_num_arrows.* != 0)
+                    // Not the rupee bow's quiver (rando/retro.zig).
+                    if (v.link_num_arrows.* != 0 and !@import("rando/retro.zig").rupeeBow())
                         v.link_num_arrows.* -%= 1
                     else
                         v.sprite_G[i] = 0;
@@ -19588,6 +19865,7 @@ pub export fn Sprite_Zazak_Main(k: c_int) callconv(.c) void {
 pub export fn Sprite_A2_Kholdstare(k: c_int) callconv(.c) void {
     const i = ix(k);
 
+    rando_boss_arenas.kholdstareShellGfx();
     a.Kholdstare_Draw(k);
     if (a.Sprite_ReturnIfInactive(k)) return;
     if (v.sprite_ai_state[i] < 2) {
@@ -20050,8 +20328,16 @@ pub export fn Sprite_8E_Terrorpin(k: c_int) callconv(.c) void {
     switch (v.sprite_B[i]) {
         0 => { // upright
             if (v.sprite_delay_aux4[i] == 0) {
-                v.sprite_delay_aux4[i] = (a.GetRandomNumber() & 31) +% 32;
-                v.sprite_D[i] = a.Sprite_DirectionToFaceLink(k, null);
+                const delay = (a.GetRandomNumber() & 31) +% 32;
+                v.sprite_delay_aux4[i] = delay;
+                // The game stores delay & 3 as the direction, then tests
+                // that (AND #$30 : BNE) to keep it rather than face Link,
+                // which never can. Enemizer's FixTerrorpin (terrorpin.asm)
+                // keeps A whole past the store, so the test sees the delay
+                // and the Terrorpin wanders off in direction delay & 3.
+                v.sprite_D[i] = delay & 3;
+                if (!rando_enemies.terrorpinAiFix() or delay & 0x30 == 0)
+                    v.sprite_D[i] = a.Sprite_DirectionToFaceLink(k, null);
             }
             const j: usize = @as(usize, v.sprite_D[i]) + @as(usize, v.sprite_G[i]);
             v.sprite_x_vel[i] = @bitCast(t.kTerrorpin_Xvel[j]);
@@ -20644,6 +20930,8 @@ pub export fn Sprite_86_Kodongo(k: c_int) callconv(.c) void {
                 if (a.Sprite_CheckTileCollision(k) == 0)
                     break;
                 v.sprite_D[i] = (v.sprite_D[i] +% 1) & 3;
+                // One that enemy shuffle walled in gives up (rando/enemies.zig).
+                if (rando_enemies.kodongoGivesUp(i)) break;
             }
             a.Kodongo_SetDirection(k);
         },
@@ -20854,6 +21142,23 @@ pub export fn CrystalMaiden_RunCutscene(k: c_int) callconv(.c) void {
     v.poly_b.* +%= 6;
     if (v.submodule_index.* != 0)
         return;
+    // While randomized, the maiden's never seen or heard: z3randomizer's
+    // MaidenCrystalScript (maidencrystals.asm), in place of the cutscene's
+    // states, settles Link facing down, has the map mark only Ganon's Tower
+    // once the crystals are all had, and goes straight to the exit (state
+    // 8, at $1ECF35).
+    if (rando_game.active()) {
+        v.link_receiveitem_index.* = 0;
+        v.link_pose_for_item.* = 0;
+        v.link_animation_steps.* = 0;
+        v.link_direction_facing.* = 2;
+        if (v.link_has_crystals.* & 0x7f == 0x7f)
+            v.savegame_map_icons_indicator.* = 8;
+        v.TS_copy.* = 0;
+        a.PrepareDungeonExitFromBossFight();
+        v.sprite_state[i] = 0;
+        return;
+    }
     switch (v.sprite_ai_state[i]) {
         0 => { // disable subscreen
             v.TS_copy.* = 0;
@@ -20997,7 +21302,7 @@ pub export fn Sprite_7A_Agahnim(k: c_int) callconv(.c) void {
     v.sprite_ignore_projectile[i] = 1;
     switch (v.sprite_ai_state[i]) {
         0 => {
-            v.sprite_ai_state[i] = t.kAgahnim_StartState[v.is_in_dark_world.*];
+            v.sprite_ai_state[i] = t.kAgahnim_StartState[@import("rando/bugfixes.zig").agahnimIndex() orelse v.is_in_dark_world.*];
         },
         1 => {
             if (v.sprite_delay_main[i] == 0) {
@@ -21874,7 +22179,9 @@ pub export fn Sprite_AD_OldMan(k: c_int) callconv(.c) void {
 }
 
 pub export fn Sprite_B8_DialogueTester(k: c_int) callconv(.c) void {
-    _ = k;
+    // Enemy shuffle makes it a Mimic, which runs as the Eyegores do
+    // (rando/enemies.zig).
+    if (rando_enemies.mimicOn()) return Sprite_83_GreenEyegore(k);
     // assert(0) in the C: this sprite is a debugging stub that is never spawned.
     unreachable;
 }
@@ -23030,7 +23337,8 @@ pub export fn MedallionTablet_Draw(k: c_int) void { draw(k, &t.kMedallionTablet_
 pub export fn Uncle_Draw(k: c_int) void {
     const i = ix_ex(k); _ = a.Oam_AllocateFromRegionB(0x18); const j = @as(usize, v.sprite_D[i]) * 2 + v.sprite_graphics[i];
     v.link_dma_var3.* = t.kUncleDraw_Dma3[j]; v.link_dma_var4.* = t.kUncleDraw_Dma4[j];
-    draw(k, &t.kUncleDraw_Table, @as(usize, v.sprite_D[i]) * 12 + @as(usize, v.sprite_graphics[i]) * 6, 6, false, v.sprite_D[i] != 0 and v.sprite_D[i] != 3);
+    // A randomized file's uncle has no shield, nor a sword unless he gives one (rando/standard.zig).
+    draw(k, @import("rando/standard.zig").uncleDrawTable(), @as(usize, v.sprite_D[i]) * 12 + @as(usize, v.sprite_graphics[i]) * 6, 6, false, v.sprite_D[i] != 0 and v.sprite_D[i] != 3);
 }
 pub export fn BugNetKid_Draw(k: c_int) void { draw(k, &t.kBugNetKid_Dmd, @as(usize, v.sprite_graphics[ix_ex(k)]) * 6, 6, true, false); }
 pub export fn Bomber_Draw(k: c_int) void { draw(k, &t.kBomber_Dmd, @as(usize, v.sprite_graphics[ix_ex(k)]) * 2, 2, false, true); }
@@ -23089,7 +23397,7 @@ pub export fn Sprite_InitializeSecondaryItemMinigame(what: c_int) void {
     v.is_archer_or_shovel_game.* = b_ex(what); a.Link_ResetProperties_C();
     for (0..5) |i| { const j = 4 - i; if (v.ancilla_type[j] == 0x30 or v.ancilla_type[j] == 0x31) { v.ancilla_type[j] = 0; } else if (v.ancilla_type[j] == 5) { v.flag_for_boomerang_in_place.* = 0; v.ancilla_type[j] = 0; } }
 }
-pub export fn Waterfall(k: c_int) void { if (a.Sprite_ReturnIfInactive(k)) return; if (a.Sprite_CheckDamageToLink_same_layer(k)) { if (b_ex(v.overworld_screen_index.*) == 0x43) a.AncillaAdd_GTCutscene() else a.AncillaAdd_WaterfallSplash(); } }
+pub export fn Waterfall(k: c_int) void { if (a.Sprite_ReturnIfInactive(k)) return; if (a.Sprite_CheckDamageToLink_same_layer(k)) { if (b_ex(v.overworld_screen_index.*) == 0x43 and !@import("rando/inverted.zig").on()) a.AncillaAdd_GTCutscene() else a.AncillaAdd_WaterfallSplash(); } }
 pub export fn Sprite_BatCrash(k: c_int) void {
     const i = ix_ex(k); RetreatBat_Draw(k); if (a.Sprite_ReturnIfInactive(k)) return;
     a.Sprite_MoveXY(k); BatCrash_DrawHardcodedGarbage(k); v.bg1_y_offset.* = 0;
@@ -23097,7 +23405,9 @@ pub export fn Sprite_BatCrash(k: c_int) void {
     if (v.sprite_delay_main[i] == 0) { v.sprite_graphics[i] = (v.sprite_graphics[i] +% 1) & 3; if (v.sprite_graphics[i] == 0 and v.sprite_ai_state[i] < 2) a.SpriteSfx_QueueSfx2WithPan(k, 3); v.sprite_delay_main[i] = t.kRetreatBat_Delay[v.sprite_D[i]]; }
     switch (v.sprite_ai_state[i]) {
         0 => { const j = v.sprite_A[i]; if (t.kRetreatBat_Xpos[j] < v.cur_sprite_x.*) { if (j >= 2) { v.sprite_ai_state[i] +%= 1; v.sprite_delay_aux1[i] = 208; } v.sprite_A[i] +%= 1; v.sprite_D[i] +%= 1; } batUpdatePosition(i, j); },
-        1 => { if (v.sprite_delay_aux1[i] == 0) { v.sprite_ai_state[i] +%= 1; a.SpriteSfx_QueueSfx3WithPan(k, 0x26); v.sprite_D[i] +%= 1; v.sprite_x_lo[i] = 232; v.sprite_x_hi[i] = 7; v.sprite_y_lo[i] = 224; v.sprite_y_hi[i] = 5; v.sprite_x_vel[i] = 0; v.sprite_y_vel[i] = 64; v.sprite_delay_aux1[i] = 45; } else { if (v.frame_counter.* & 3 == 0) v.sprite_x_vel[i] -%= 1; batUpdatePosition(i, v.sprite_A[i]); } },
+        1 => { if (v.sprite_delay_aux1[i] == 0) { v.sprite_ai_state[i] +%= 1; a.SpriteSfx_QueueSfx3WithPan(k, 0x26); v.sprite_D[i] +%= 1; v.sprite_x_lo[i] = 232; v.sprite_x_hi[i] = 7; v.sprite_y_lo[i] = 224; v.sprite_y_hi[i] = 5; v.sprite_x_vel[i] = 0; v.sprite_y_vel[i] = 64; v.sprite_delay_aux1[i] = 45;
+            // Inverted: down onto the castle (rando/inverted.zig).
+            if (@import("rando/inverted.zig").on()) { v.sprite_x_lo[i] = @import("rando/inverted.zig").kBatCrashX; v.sprite_delay_aux1[i] = @import("rando/inverted.zig").kBatCrashFall; } } else { if (v.frame_counter.* & 3 == 0) v.sprite_x_vel[i] -%= 1; batUpdatePosition(i, v.sprite_A[i]); } },
         2 => { if (v.sprite_delay_aux1[i] == 0) { v.sprite_y_vel[i] = 0; v.sprite_delay_aux1[i] = 96; v.sprite_ai_state[i] +%= 1; } if (v.sprite_delay_aux1[i] == 9) { BatCrash_SpawnDebris(k); a.CreatePyramidHole(); } },
         3 => { if (v.sprite_delay_aux1[i] == 0) { v.sprite_state[i] = 0; v.overworld_map_state.* +%= 1; } }, else => {},
     }
@@ -23107,7 +23417,7 @@ pub export fn Sprite_SpawnBatCrashCutscene() void {
     v.sprite_y_vel[n] = 0; v.sprite_B[n] = 0; v.sprite_D[n] = 0; v.sprite_floor[n] = 0; v.sprite_subtype2[n] = 1; v.sprite_flags2[n] = 1; v.sprite_flags3[n] = 1; v.sprite_oam_flags[n] = 1;
     v.sprite_x_lo[n] = 204; v.sprite_x_hi[n] = 7; v.sprite_y_lo[n] = 50; v.sprite_y_hi[n] = 6; v.sprite_defl_bits[n] = 128;
 }
-pub export fn BatCrash_DrawHardcodedGarbage(k: c_int) void { _ = k; const dst: [*]u8 = @ptrCast(v.oam_buf + 76); @memcpy(dst[0..32], std.mem.asBytes(&t.kRetreatBat_Oams)); @memset(v.bytewise_extended_oam[76..85], 2); }
+pub export fn BatCrash_DrawHardcodedGarbage(k: c_int) void { _ = k; const dst: [*]u8 = @ptrCast(v.oam_buf + 76); @memcpy(dst[0..32], if (@import("rando/inverted.zig").on()) &@import("rando/inverted.zig").kBatCrashMask else std.mem.asBytes(&t.kRetreatBat_Oams)); @memset(v.bytewise_extended_oam[76..85], 2); }
 pub export fn BatCrash_SpawnDebris(k: c_int) void { for (0..30) |n| { const j = 29 - n; a.GarnishSpawn_PyramidDebris(t.kPyramidDebris_X[j], t.kPyramidDebris_Y[j], t.kPyramidDebris_Xvel[j], t.kPyramidDebris_Yvel[j]); } v.sprite_delay_aux3[ix_ex(k)] = 32; }
 pub export fn RetreatBat_Draw(k: c_int) void {
     const offsets = [_]u8{0,0,1,1,2,2,3,3,4,4,6,6,8,10,12,10,14,14,14,14}; const counts = [_]u8{1,1,1,1,1,1,1,1,2,2,2,2,2,2,2,2,4,4,4,4};
@@ -23270,5 +23580,35 @@ test "arrghus's splash droplets die without reading octorok tables off the end" 
     }
     try testing.expectEqual(@as(usize, 8), droplets);
 
+    @memset(v.g_ram[0..0x20000], 0);
+}
+
+test "a deflected arrow flies Link's way, not the way of the sprite in its ancilla's slot" {
+    // Sprite_CreateDeflectedArrow spawns the bounced arrow with an ancilla
+    // index as its parent, and spawning copies the parent sprite's sprite_D.
+    // The arrow's first frame draws with that direction before the ricochet
+    // code sets its own, and EnemyArrow_Draw only has rows for 0-3.
+    const dirs = [4]u8{ 3, 2, 1, 0 }; // Link's up, down, left, right
+    for (0..4) |link_dir| {
+        @memset(v.g_ram[0..0x20000], 0);
+        v.player_is_indoors.* = 1;
+        v.oam_cur_ptr.* = 0x800;
+        v.oam_ext_cur_ptr.* = 0xa20;
+        const k = 3;
+        v.sprite_type[k] = 0x8c; // a stranger in sprite slot 3, facing 0xf7
+        v.sprite_state[k] = 9;
+        v.sprite_D[k] = 0xf7;
+        v.ancilla_type[k] = 9; // Link's arrow, in ancilla slot 3
+        v.ancilla_dir[k] = @as(u8, @intCast(link_dir)) | 4;
+        a.Sprite_CreateDeflectedArrow(k);
+
+        const j: usize = for (0..16) |n| {
+            if (n != k and v.sprite_type[n] == 0x1b) break n;
+        } else return error.NoArrow;
+        try testing.expectEqual(@as(u8, 6), v.sprite_state[j]);
+        try testing.expectEqual(dirs[link_dir], v.sprite_D[j]);
+        try testing.expectEqual(@as(u8, 0xf7), v.sprite_D[k]); // the stranger keeps its own
+        a.Sprite_ExecuteSingle(@intCast(j)); // used to panic in EnemyArrow_Draw
+    }
     @memset(v.g_ram[0..0x20000], 0);
 }

@@ -851,9 +851,9 @@ pub const Page = struct {
     }
 
     /// One of the big choices, the randomizer page's: a card with a name in
-    /// the title's type and a line under it, lit when picked. The built-in
-    /// randomizer's has a Triforce on it; one still to come is dimmed, its
-    /// line in a pill.
+    /// the title's type and a line under it, lit when picked. New Seed's has
+    /// a Triforce on it, and the other three diamonds; one still to come is
+    /// dimmed, its line in a pill.
     pub fn card(self: *const Page, rect: kit.Rect, name: []const u8, sub: []const u8, picked: bool, built_in: bool, soon: bool, t: f32) void {
         const p = &self.paint;
         const r = ui.Rect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
@@ -865,8 +865,8 @@ pub const Page = struct {
         p.shadow(r, 16);
         p.box(r, 16, if (picked) 1.5 else 1, if (picked) kGoldHi else accent.alpha(150), if (picked) Color.hex(0x18183a) else Color.hex(0x0d1424));
         const cx = r.x + r.w / 2;
-        // A Triforce for the one made here; three diamonds, a seed's
-        // shuffle, for the one from alttpr.com.
+        // A Triforce for a new seed; three diamonds, a seed's shuffle,
+        // for the others.
         if (built_in) {
             triforce(p.r, cx, r.y + 34, 40, 1.2);
             if (soon) p.fill(.{ .x = r.x + 1, .y = r.y + 30, .w = r.w - 2, .h = 50 }, Color.hex(0x0d1424).alpha(150));

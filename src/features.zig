@@ -50,6 +50,14 @@ pub const kFeatures0_DiggingGamePity: u32 = 262144;
 pub const kFeatures0_ContinueFromDungeon: u32 = 524288;
 
 pub const enhanced_features0: *align(1) u32 = @ptrCast(&g_ram[0x64c]);
+
+/// Whether Turn While Dashing is on: the setting, except in a randomized file
+/// whose glitched logic expects the game's own dash
+/// (rando/kept_glitches.zig's originalDash).
+pub fn turnWhileDashing() bool {
+    return enhanced_features0.* & kFeatures0_TurnWhileDashing != 0 and
+        !@import("rando/kept_glitches.zig").originalDash();
+}
 pub const msu_curr_sample: *align(1) u32 = @ptrCast(&g_ram[0x650]);
 pub const msu_volume: *u8 = @ptrCast(&g_ram[0x654]);
 pub const msu_track: *u8 = @ptrCast(&g_ram[0x655]);

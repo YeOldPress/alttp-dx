@@ -30,7 +30,7 @@ pub const region = r.RegionRules{
 /// hand the keys may go elsewhere first, so one more is wanted.
 fn keysFor(w: *const r.World, it: *const r.Items, comptime with_lamp: bool, more: u8, fewer: u8) bool {
     const elsewhere = it.has(.hammer) and it.canShootArrows(1) and (!with_lamp or w.lamp(it));
-    return if (elsewhere or w.cfg.wild_keys) it.hasN(.key_d1, more) else it.hasN(.key_d1, fewer);
+    return if (elsewhere or w.cfg.wildKeys()) it.hasN(.key_d1, more) else it.hasN(.key_d1, fewer);
 }
 
 fn arrows(w: *const r.World, it: *const r.Items) bool {
@@ -87,11 +87,11 @@ fn darkMaze(w: *const r.World, it: *const r.Items) bool {
 
 fn boss(w: *const r.World, it: *const r.Items) bool {
     return enter(w, it) and
-        r.canBeat(.helmasaur_king, w, it) and
+        r.canBeat(w.boss(.palace_of_darkness), w, it) and
         it.has(.hammer) and w.lamp(it) and it.canShootArrows(1) and
         it.has(.big_key_d1) and it.hasN(.key_d1, 6) and
-        (!w.cfg.wild_compasses or it.has(.compass_d1) or w.hasItemAt(.palace_of_darkness_boss, .compass_d1)) and
-        (!w.cfg.wild_maps or it.has(.map_d1) or w.hasItemAt(.palace_of_darkness_boss, .map_d1));
+        (!w.cfg.wildCompasses() or it.has(.compass_d1) or w.hasItemAt(.palace_of_darkness_boss, .compass_d1)) and
+        (!w.cfg.wildMaps() or it.has(.map_d1) or w.hasItemAt(.palace_of_darkness_boss, .map_d1));
 }
 
 fn bossFill(w: *const r.World, item: r.Item, it: *const r.Items) bool {
@@ -115,9 +115,10 @@ fn complete(w: *const r.World, it: *const r.Items) bool {
 }
 
 fn enter(w: *const r.World, it: *const r.Items) bool {
-    // VT's glitched routes are left out: no glitches.
     return it.has(.rescue_zelda) and
         (w.cfg.item_placement != .basic or
             ((w.cfg.swordless() or it.hasSword(1)) and it.hasHealth(7) and it.hasABottle())) and
-        it.has(.moon_pearl) and w.canEnter(.north_east_dark_world, it);
+        ((it.pearlOrOWYBA(w.cfg) and w.canEnter(.north_east_dark_world, it)) or
+            (w.cfg.canOneFrameClipUW() and w.cfg.canDungeonRevive() and
+                w.canEnter(.west_death_mountain, it)));
 }

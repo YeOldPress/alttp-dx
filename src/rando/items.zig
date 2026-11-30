@@ -4,8 +4,8 @@
 //!
 //! An item's `byte` is the game's own item receipt number, where it has
 //! one: what a chest or an NPC hands over. VT's dungeon items (KeyD1 and so
-//! on) say which dungeon they belong to; since v1 keeps them in their own
-//! dungeons, the game gives each its plain key, map, compass or big key.
+//! on) say which dungeon they belong to; receipt.zig works out what the
+//! game hands over for each.
 const std = @import("std");
 
 pub const Item = enum(u8) {
@@ -160,6 +160,28 @@ pub const Item = enum(u8) {
     defeat_agahnim2,
     defeat_ganon,
     big_red_bomb,
+    // The rest of VT's items, which only some settings put in the pool:
+    // hard and expert pools, Retro, the Triforce Hunt goals.
+    bee,
+    red_potion,
+    green_potion,
+    blue_potion,
+    bomb_upgrade50,
+    arrow_upgrade70,
+    rupoor,
+    red_clock,
+    blue_clock,
+    green_clock,
+    triforce_piece,
+    power_star,
+    /// Retro's key that opens any dungeon's door (KeyGK).
+    key_gk,
+    progressive_bow_alternate,
+    heart_container_no_animation,
+    // Retro's shop wares, as the logic counts them: VT's ShopKey and
+    // ShopArrow, had once a shop selling them can be reached. Never placed.
+    shop_key,
+    shop_arrow,
 };
 
 pub const kCount = std.enums.values(Item).len;
@@ -171,16 +193,16 @@ pub fn kind(it: Item) Kind {
         .l1_sword, .l1_sword_and_shield, .l2_sword, .master_sword, .l3_sword, .l4_sword, .progressive_sword, .uncle_sword => .sword,
         .blue_shield, .red_shield, .mirror_shield, .progressive_shield => .shield,
         .blue_mail, .red_mail, .progressive_armor => .armor,
-        .bow, .bow_and_arrows, .bow_and_silver_arrows, .progressive_bow => .bow,
+        .bow, .bow_and_arrows, .bow_and_silver_arrows, .progressive_bow, .progressive_bow_alternate => .bow,
         .bottle, .bottle_with_red_potion, .bottle_with_green_potion, .bottle_with_blue_potion, .bottle_with_bee, .bottle_with_gold_bee, .bottle_with_fairy => .bottle,
-        .piece_of_heart, .boss_heart_container, .heart_container => .health,
-        .key_h2, .key_p2, .key_p3, .key_a1, .key_d1, .key_d2, .key_d3, .key_d4, .key_d5, .key_d6, .key_d7, .key_a2 => .key,
+        .piece_of_heart, .boss_heart_container, .heart_container, .heart_container_no_animation => .health,
+        .key_h2, .key_p2, .key_p3, .key_a1, .key_d1, .key_d2, .key_d3, .key_d4, .key_d5, .key_d6, .key_d7, .key_a2, .key_gk => .key,
         .big_key_p1, .big_key_p2, .big_key_p3, .big_key_d1, .big_key_d2, .big_key_d3, .big_key_d4, .big_key_d5, .big_key_d6, .big_key_d7, .big_key_a2 => .big_key,
         .map_h2, .map_p1, .map_p2, .map_p3, .map_d1, .map_d2, .map_d3, .map_d4, .map_d5, .map_d6, .map_d7, .map_a2 => .map,
         .compass_p1, .compass_p2, .compass_p3, .compass_d1, .compass_d2, .compass_d3, .compass_d4, .compass_d5, .compass_d6, .compass_d7, .compass_a2 => .compass,
         .pendant_of_courage, .pendant_of_power, .pendant_of_wisdom => .pendant,
         .crystal1, .crystal2, .crystal3, .crystal4, .crystal5, .crystal6, .crystal7 => .crystal,
-        .rescue_zelda, .defeat_agahnim, .defeat_agahnim2, .defeat_ganon, .big_red_bomb, .triforce => .event,
+        .rescue_zelda, .defeat_agahnim, .defeat_agahnim2, .defeat_ganon, .big_red_bomb, .triforce, .shop_key, .shop_arrow => .event,
         .bombos, .ether, .quake => .medallion,
         else => .other,
     };
@@ -280,8 +302,52 @@ pub fn byte(it: Item) u8 {
         .map_h2, .map_p1, .map_p2, .map_p3, .map_d1, .map_d2, .map_d3, .map_d4, .map_d5, .map_d6, .map_d7, .map_a2 => 0x33,
         .compass_p1, .compass_p2, .compass_p3, .compass_d1, .compass_d2, .compass_d3, .compass_d4, .compass_d5, .compass_d6, .compass_d7, .compass_a2 => 0x25,
         .rescue_zelda, .defeat_agahnim, .defeat_agahnim2, .defeat_ganon, .big_red_bomb => 0x5a,
+        .bee => 0x0e,
+        .red_potion => 0x2e,
+        .green_potion => 0x2f,
+        .blue_potion => 0x30,
+        .bomb_upgrade50 => 0x4c,
+        .arrow_upgrade70 => 0x4d,
+        .rupoor => 0x59,
+        .red_clock => 0x5b,
+        .blue_clock => 0x5c,
+        .green_clock => 0x5d,
+        .triforce_piece => 0x6c,
+        .power_star => 0x6b,
+        .key_gk => 0xaf,
+        .progressive_bow_alternate => 0x65,
+        .heart_container_no_animation => 0x26,
+        .shop_key => 0xaf,
+        .shop_arrow => 0x43,
     };
 }
+
+/// What the seed's settings change about what a set of items adds up to:
+/// the `$world->config(...)` VT's ItemCollection helpers read. World sets
+/// `logic` from its Config before it asks any rule (world.zig's useLogic),
+/// so the helpers below answer for the seed being asked about without
+/// every rule passing its settings along.
+pub const Logic = struct {
+    /// mode.weapons swordless: Bombos melts ice without a sword.
+    swordless: bool = false,
+    /// Retro's rom.rupeeBow: the bow shoots rupees, so it wants arrows
+    /// bought (ShopArrow) or the silvers.
+    rupee_bow: bool = false,
+    /// The Inverted world: the flute only plays once its bird's been
+    /// woken in the Light World (canActivateOcarina).
+    inverted: bool = false,
+    /// rom.BottleFill.Magic over a full refill, at most 1: how much of a
+    /// magic bar a bottle gives back under each item functionality.
+    bottle_magic: f32 = 1,
+    /// enemizer.enemyHealth left at default: only then do bombs and the
+    /// Cane of Byrna count for killing things (canKillEscapeThings and
+    /// canKillMostThings), since Enemizer's health can outlast them.
+    enemy_health_default: bool = true,
+};
+
+/// The settings the helpers below answer for. See Logic. Asked outside a
+/// World's rules, they answer for the world last asked.
+pub var logic: Logic = .{};
 
 /// How many of each item there are: what's been found, or what the logic
 /// assumes will be.
@@ -301,11 +367,14 @@ pub const Items = struct {
     }
 
     pub fn has(self: *const Items, it: Item) bool {
-        return self.n[@backingInt(it)] >= 1;
+        return self.hasN(it, 1);
     }
 
-    /// At least `at_least` of it.
+    /// At least `at_least` of it. Once Retro's keys can be bought, every
+    /// small key is had as many times as asked (VT's has() takes any item
+    /// named Key* as held when there's a ShopKey).
     pub fn hasN(self: *const Items, it: Item, at_least: u8) bool {
+        if (self.n[@backingInt(Item.shop_key)] != 0 and kind(it) == .key) return true;
         return self.n[@backingInt(it)] >= at_least;
     }
 
@@ -327,37 +396,54 @@ pub const Items = struct {
         return self.has(.fire_rod) or self.has(.lamp);
     }
 
+    /// Swordless lets Bombos melt things with no sword to raise.
     pub fn canMeltThings(self: *const Items) bool {
-        return self.has(.fire_rod) or (self.has(.bombos) and self.hasSword(1));
+        return self.has(.fire_rod) or (self.has(.bombos) and (logic.swordless or self.hasSword(1)));
     }
 
-    /// The flute, in the Open world: it plays wherever it's found.
+    /// The flute: it plays wherever it's found, except in the Inverted
+    /// world, where its bird has to be woken in the Light World first
+    /// (canActivateOcarina).
     pub fn canFly(self: *const Items) bool {
-        return self.has(.ocarina_active) or self.has(.ocarina_inactive);
+        if (self.has(.ocarina_active)) return true;
+        if (!self.has(.ocarina_inactive)) return false;
+        return !logic.inverted or (self.has(.moon_pearl) and
+            (self.has(.defeat_agahnim) or (self.has(.hammer) and self.canLiftRocks()) or self.canLiftDarkRocks()));
     }
 
     pub fn canSpinSpeed(self: *const Items) bool {
         return self.has(.pegasus_boots) and (self.hasSword(1) or self.has(.hookshot));
     }
 
+    /// A bow and something to shoot: under Retro's rupee bow, arrows from a
+    /// shop or the silvers. The alternate progressive bow (the one whose
+    /// text says where the other is) isn't asked about: VT's canShootArrows
+    /// (app/Support/ItemCollection.php line 476) names ProgressiveBow alone,
+    /// and its tests count on that, taking AnyBow out and leaving the
+    /// alternate in (tests/NoGlitches/EasternPalaceTest.php line 113). No
+    /// pool has the alternate, so no seed's logic ever sees it.
     pub fn canShootArrows(self: *const Items, min_level: u8) bool {
+        const prog = self.count(.progressive_bow);
+        const arrows = !logic.rupee_bow or self.has(.shop_arrow);
         if (min_level >= 2) {
             return self.has(.bow_and_silver_arrows) or
-                self.hasN(.progressive_bow, 2) or
-                (self.has(.silver_arrow_upgrade) and (self.has(.bow) or self.has(.bow_and_arrows) or self.has(.progressive_bow)));
+                (prog >= 2 and arrows) or
+                (self.has(.silver_arrow_upgrade) and (self.has(.bow) or self.has(.bow_and_arrows) or prog >= 1));
         }
-        return self.has(.bow) or self.has(.progressive_bow) or self.has(.bow_and_arrows) or self.has(.bow_and_silver_arrows);
+        return ((self.has(.bow) or prog >= 1) and (arrows or self.has(.silver_arrow_upgrade))) or
+            self.has(.bow_and_arrows) or self.has(.bow_and_silver_arrows);
     }
 
     pub fn canBlockLasers(self: *const Items) bool {
         return self.has(.mirror_shield) or self.hasN(.progressive_shield, 3);
     }
 
-    /// Enough magic, counting each bottle as a refill, for `bars` bars.
+    /// Enough magic, counting each bottle as a refill (a part of one under
+    /// the hard and expert functionalities), for `bars` bars.
     pub fn canExtendMagic(self: *const Items, bars: f32) bool {
         const base: f32 = if (self.has(.quarter_magic)) 4 else if (self.has(.half_magic)) 2 else 1;
         const bottles: f32 = @floatFromInt(self.bottleCount());
-        return base + base * bottles >= bars;
+        return base + base * bottles * logic.bottle_magic >= bars;
     }
 
     /// Whether the hearts found add up to `minimum`, a quarter for a piece
@@ -376,15 +462,20 @@ pub const Items = struct {
         return initial + whole + pieces * 0.25;
     }
 
+    /// VT's ItemCollection::canKillEscapeThings: bombs and Byrna only with
+    /// enemies' health left as it is.
     pub fn canKillEscapeThings(self: *const Items) bool {
-        return self.has(.uncle_sword) or self.has(.cane_of_somaria) or self.has(.ten_bombs) or
-            self.has(.cane_of_byrna) or self.canShootArrows(1) or self.has(.hammer) or self.has(.fire_rod);
+        const weak_ok = logic.enemy_health_default;
+        return self.has(.uncle_sword) or self.has(.cane_of_somaria) or (self.has(.ten_bombs) and weak_ok) or
+            (self.has(.cane_of_byrna) and weak_ok) or self.canShootArrows(1) or self.has(.hammer) or self.has(.fire_rod);
     }
 
+    /// VT's ItemCollection::canKillMostThings, the same.
     pub fn canKillMostThings(self: *const Items, enemies: u8) bool {
+        const weak_ok = logic.enemy_health_default;
         return self.hasSword(1) or self.has(.cane_of_somaria) or
-            (self.canBombThings() and enemies < 6) or
-            (self.has(.cane_of_byrna) and (enemies < 6 or self.canExtendMagic(2))) or
+            (self.canBombThings() and enemies < 6 and weak_ok) or
+            (self.has(.cane_of_byrna) and (enemies < 6 or self.canExtendMagic(2)) and weak_ok) or
             self.canShootArrows(1) or self.has(.hammer) or self.has(.fire_rod);
     }
 
@@ -436,6 +527,53 @@ pub const Items = struct {
         inline for (.{ .crystal1, .crystal2, .crystal3, .crystal4, .crystal5, .crystal6, .crystal7 }) |c| n += @intFromBool(self.has(c));
         return n;
     }
+
+    // --------------------------------------------- Glitched logic helpers
+    //
+    // VT's ItemCollection helpers the glitched logics ask of, alongside
+    // canSpinSpeed above. Those that take VT's world take the seed's
+    // world.Config here (`cfg`, anything with its item_functionality).
+
+    /// VT's canAcquireFairy: whether a fairy can be caught in a bottle. The
+    /// hard and expert item functionalities turn rom.CatchableFairies off
+    /// (World.php's constructor).
+    pub fn canAcquireFairy(self: *const Items, cfg: anytype) bool {
+        _ = self;
+        return cfg.item_functionality == .normal;
+    }
+
+    /// VT's canBunnyRevive: a fairy caught in a bottle, to die as a bunny
+    /// and come back as Link.
+    pub fn canBunnyRevive(self: *const Items, cfg: anytype) bool {
+        return self.hasABottle() and self.has(.bug_catching_net) and self.canAcquireFairy(cfg);
+    }
+
+    /// VT's `$world->config('canBunnyRevive', false) &&
+    /// $items->canBunnyRevive($world)`, as its region files write it. No
+    /// logic in config/logic.php turns canBunnyRevive on, so this holds only
+    /// if the Config ever grows a canBunnyRevive switch; it's kept so the
+    /// rules read as VT's do.
+    pub fn canBunnyReviveGlitch(self: *const Items, cfg: anytype) bool {
+        const allowed = if (@hasDecl(@TypeOf(cfg), "canBunnyRevive")) cfg.canBunnyRevive() else false;
+        return allowed and self.canBunnyRevive(cfg);
+    }
+
+    /// VT's glitchedLinkInDarkWorld: staying Link in the Dark World under
+    /// Major Glitches, by the pearl or a bottle for the overworld bottle
+    /// glitch (YBA).
+    pub fn glitchedLinkInDarkWorld(self: *const Items) bool {
+        return self.has(.moon_pearl) or self.hasABottle();
+    }
+
+    /// Link, not a bunny, in the Dark World, the way most of VT's region
+    /// files write it: `has('MoonPearl') || (config('canOWYBA') &&
+    /// hasABottle()) || (config('canBunnyRevive') &&
+    /// canBunnyRevive($world))`. `cfg` is the seed's world.Config.
+    pub fn pearlOrOWYBA(self: *const Items, cfg: anytype) bool {
+        return self.has(.moon_pearl) or
+            (cfg.canOWYBA() and self.hasABottle()) or
+            self.canBunnyReviveGlitch(cfg);
+    }
 };
 
 test "the sword levels count the uncle's as a progressive one" {
@@ -452,6 +590,7 @@ test "the sword levels count the uncle's as a progressive one" {
 }
 
 test "magic and bottles add up as VT's do" {
+    logic = .{};
     var it = Items{};
     try std.testing.expect(!it.canExtendMagic(2));
     it.add(.bottle);
@@ -463,4 +602,40 @@ test "magic and bottles add up as VT's do" {
     it.add(.piece_of_heart);
     it.add(.boss_heart_container);
     try std.testing.expectEqual(@as(f32, 4.5), it.heartCount(3));
+}
+
+test "the settings change what the helpers say" {
+    defer logic = .{};
+    var it = Items{};
+    it.add(.bottle);
+    logic = .{ .bottle_magic = 0.25 };
+    try std.testing.expect(!it.canExtendMagic(2));
+    try std.testing.expect(it.canExtendMagic(1.25));
+    it.add(.bombos);
+    logic = .{};
+    try std.testing.expect(!it.canMeltThings());
+    logic = .{ .swordless = true };
+    try std.testing.expect(it.canMeltThings());
+    it.add(.progressive_bow);
+    logic = .{ .rupee_bow = true };
+    try std.testing.expect(!it.canShootArrows(1));
+    it.add(.shop_arrow);
+    try std.testing.expect(it.canShootArrows(1));
+    try std.testing.expect(!it.hasN(.key_d1, 6));
+    it.add(.shop_key);
+    try std.testing.expect(it.hasN(.key_d1, 6));
+    try std.testing.expect(!it.has(.big_key_d1));
+}
+
+test "bombs and Byrna only count for killing things with enemies' health as it is (VT's canKillEscapeThings)" {
+    const saved = logic;
+    defer logic = saved;
+    var it = Items{};
+    it.add(.ten_bombs);
+    logic = .{};
+    try std.testing.expect(it.canKillEscapeThings() and it.canKillMostThings(5));
+    logic = .{ .enemy_health_default = false };
+    try std.testing.expect(!it.canKillEscapeThings() and !it.canKillMostThings(5));
+    it.add(.cane_of_somaria);
+    try std.testing.expect(it.canKillEscapeThings() and it.canKillMostThings(5));
 }

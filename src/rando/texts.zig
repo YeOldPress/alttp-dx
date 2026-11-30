@@ -10,12 +10,17 @@
 //! there, so each of those lines is written again around the item they
 //! hand over now (game.giveAt, the progressive items worked out), and the
 //! lines that only make sense for the game's own item (the smiths' talk of
-//! tempering, the merchant's "sold out of bottles") lose the item. VT's
-//! randomizer rewrites the game's whole script and keeps most of the item
-//! names as they were; naming the real one is this one's own choice, and it
-//! means King Zora and the merchant say what they sell before they're paid,
-//! as a shop would. The men in the Mini Moldorm and Hype Caves, who promise
-//! rupees, are written again the same way.
+//! tempering, the merchant's "sold out of bottles") lose the item. The men
+//! in the Mini Moldorm and Hype Caves, who promise rupees, are written
+//! again the same way.
+//!
+//! That's for files from save version 1. From version 2 on the script is
+//! alttpr.com's (script.zig), where VT blanks these lines or gives its own,
+//! except King Zora's and the merchant's: naming what they sell is this
+//! port's own choice, so they say what it is before they're paid, as a shop
+//! would, with their answers where VT's cursor messages draw the cursor.
+//! The hint tiles and prize lines here are entrance shuffle's then (the
+//! others are script.zig's, laid out as VT does).
 //!
 //! The lines are built when the message is opened (messaging.zig's
 //! Text_LoadCharacterBuffer asks build() before it reads the dialogue
@@ -24,15 +29,19 @@
 //! the box, the second and third behind the game's [2] and [3], each after
 //! that scrolled in, with a pause wherever a line not yet read would scroll
 //! away, and a choice's two answers on the bottom two lines, as the game's
-//! [Choose] wants them. Only the US text can be written this way, since the
-//! names and sentences are English and the letters are the US font's; with
-//! any other language the game's own lines are shown. A line that wouldn't
-//! fit, which none of these do with the US font, leaves the game's own too.
+//! [Choose] wants them. They're written in the US text, since the names and
+//! sentences are English and the letters are the US font's; with any other
+//! language messaging.zig shows them in the US text and font all the same,
+//! as alttpr.com, which has no other language, would. A line that wouldn't
+//! fit, which none of these do with the US font, leaves the game's own.
 const std = @import("std");
 const game = @import("game.zig");
 const npcs = @import("npcs.zig");
 const drops = @import("drops.zig");
 const receipt = @import("receipt.zig");
+const hints = @import("hints.zig");
+const dungeon_items = @import("dungeon_items.zig");
+const script = @import("script.zig");
 
 const Npc = npcs.Npc;
 
@@ -65,12 +74,15 @@ const Spot = enum {
 /// item handed over, {Item} the same starting with a capital. `done` is
 /// what's said instead once the item's been given, or null for the game's
 /// own line. `choice` is a choice's two answers, as the game indents them.
+/// `kept` marks the lines said with alttpr.com's script too (script.zig):
+/// King Zora's and the merchant's; the rest are save version 1's.
 const Template = struct {
     msg: u16,
     spot: Spot,
     prose: []const u8,
     done: ?[]const u8 = null,
     choice: ?[2][]const u8 = null,
+    kept: bool = false,
 };
 
 /// The messages, by the game's message number (one less than the line of
@@ -85,30 +97,35 @@ const kTemplates = [_]Template{
     // King Zora (lines 323 to 325).
     .{
         .msg = 0x142,
+        .kept = true,
         .spot = .zora,
         .prose = "Wah ha ha!  What do you want, little man?  Do you have something to ask me?",
         .choice = .{ "    >  What are you selling?", "        I just dropped by" },
     },
     .{
         .msg = 0x143,
+        .kept = true,
         .spot = .zora,
         .prose = "Wah ha ha!  But I don't just give my treasure away for free.  I sell {item} for 500 Rupees.\nWhat do you do?",
         .choice = .{ "    >  Pay 500 Rupees", "        Quit after all" },
     },
     .{
         .msg = 0x144,
+        .kept = true,
         .spot = .zora,
         .prose = "Wah ha ha!  {Item}, coming right up!  Pleasure doing business with you, little man!  Wah ha ha!",
     },
     // The bottle merchant (lines 210 and 213).
     .{
         .msg = 0xd1,
+        .kept = true,
         .spot = .merchant,
         .prose = "You, sir!  Have you been going through life without {item}?\nWell step right up and make your life complete!  It's on sale now for the low, low price of 100 Rupees!\nWhat do you say?  Interested?",
         .choice = .{ "    > I'll take it", "       Don't need it" },
     },
     .{
         .msg = 0xd4,
+        .kept = true,
         .spot = .merchant,
         .prose = "I'm all sold out.  Come back later, OK?  [...] [...] [...]",
         .done = "I'm all sold out.  Come back later, OK?  [...] [...] [...]",
@@ -290,6 +307,39 @@ const kNames = [receipt.kReceiptCount][]const u8{
     "Quarter Magic",
     // 0x50
     "the Master Sword",
+    // z3randomizer's on from here (its tables.asm), of which only the goal
+    // items at 0x6a on are ever given as themselves (receipt.covered).
+    "a Bomb Upgrade",
+    "a Bomb Upgrade",
+    "an Arrow Upgrade",
+    "an Arrow Upgrade",
+    "something",
+    "something",
+    "something",
+    // 0x58
+    "the Silver Arrows",
+    "a Rupoor",
+    "nothing",
+    "a Red Clock",
+    "a Blue Clock",
+    "a Green Clock",
+    "a Sword",
+    "a Shield",
+    // 0x60
+    "a Mail",
+    "a Glove",
+    "something",
+    "something",
+    "a Bow",
+    "a Bow",
+    "something",
+    "something",
+    // 0x68
+    "something",
+    "something",
+    "the Triforce",
+    "a Power Star",
+    "a Triforce Piece",
 };
 
 // The US text's encoding (asset_languages.zig's kAlphabet0 and
@@ -345,16 +395,50 @@ const kTokens = [_]struct { name: []const u8, code: u16 }{
     .{ .name = "[Name]", .code = 0x100 + kCmdName },
 };
 
-/// One unit of text at `s`: its code (as kTokens has them) and how many
-/// bytes of `s` it takes, or null for something the font hasn't got.
-fn unit(s: []const u8) ?struct { code: u16, len: usize } {
+/// The commands a template can give that take a number, as dialogue.txt
+/// spells them ("[Window 02]", "[Sound 45]"). They take no room on a line;
+/// as a unit's code, 0x200 + the command.
+const kNumbered = [_]struct { name: []const u8, cmd: u8 }{
+    .{ .name = "Window", .cmd = 0x6b },
+    .{ .name = "Sound", .cmd = 0x79 },
+};
+
+const Unit = struct { code: u16, len: usize, arg: u8 = 0 };
+
+/// One unit of text at `s`: its code (as kTokens and kNumbered have them),
+/// how many bytes of `s` it takes, and a command's number; null for
+/// something the font hasn't got.
+fn unit(s: []const u8) ?Unit {
     if (s[0] == '[') {
         for (kTokens) |t| {
             if (std.mem.startsWith(u8, s, t.name)) return .{ .code = t.code, .len = t.name.len };
         }
+        const close = std.mem.indexOfScalar(u8, s, ']') orelse return null;
+        const space = std.mem.indexOfScalar(u8, s[0..close], ' ') orelse return null;
+        for (kNumbered) |c| {
+            if (!std.mem.eql(u8, s[1..space], c.name)) continue;
+            const arg = std.fmt.parseInt(u8, s[space + 1 .. close], 10) catch return null;
+            return .{ .code = 0x200 + @as(u16, c.cmd), .len = close + 1, .arg = arg };
+        }
         return null;
     }
     return .{ .code = glyph(s[0]) orelse return null, .len = 1 };
+}
+
+/// Where the word starting at `i` of `s` ends: at the next space that
+/// isn't inside a bracketed command.
+fn wordEnd(s: []const u8, i: usize) usize {
+    var j = i;
+    var inside = false;
+    while (j < s.len) : (j += 1) {
+        switch (s[j]) {
+            '[' => inside = true,
+            ']' => inside = false,
+            ' ' => if (!inside) return j,
+            else => {},
+        }
+    }
+    return s.len;
 }
 
 /// How wide `s` is drawn, in pixels, with the font's `widths`; null when
@@ -364,7 +448,7 @@ fn width(s: []const u8, widths: []const u8) ?u32 {
     var i: usize = 0;
     while (i < s.len) {
         const u = unit(s[i..]) orelse return null;
-        w += if (u.code >= 0x100) kNameWidth else if (u.code < widths.len) widths[u.code] else 8;
+        w += if (u.code >= 0x200) 0 else if (u.code >= 0x100) kNameWidth else if (u.code < widths.len) widths[u.code] else 8;
         i += u.len;
     }
     return w;
@@ -376,7 +460,7 @@ fn letters(s: []const u8) usize {
     var i: usize = 0;
     while (i < s.len) {
         const u = unit(s[i..]) orelse return kMaxLetters + 1;
-        n += if (u.code >= 0x100) 6 else 1;
+        n += if (u.code >= 0x200) 0 else if (u.code >= 0x100) 6 else 1;
         i += u.len;
     }
     return n;
@@ -388,6 +472,7 @@ fn encode(s: []const u8, out: []u8, at: *usize) bool {
     while (i < s.len) {
         const u = unit(s[i..]) orelse return false;
         if (!put(out, at, @truncate(u.code))) return false;
+        if (u.code >= 0x200 and !put(out, at, u.arg)) return false;
         i += u.len;
     }
     return true;
@@ -450,7 +535,7 @@ pub fn layout(prose: []const u8, name: []const u8, choice: ?[2][]const u8, width
                 i += 1;
                 continue;
             }
-            const word_end = std.mem.indexOfScalarPos(u8, para, i, ' ') orelse para.len;
+            const word_end = wordEnd(para, i);
             const word_w = width(para[i..word_end], widths) orelse return null;
             if (word_w > kMaxWidth) return null;
             if (start) |s| {
@@ -514,8 +599,9 @@ pub fn layout(prose: []const u8, name: []const u8, choice: ?[2][]const u8, width
 }
 
 fn template(msg: u16) ?*const Template {
+    const vt = script.on();
     for (&kTemplates) |*t| {
-        if (t.msg == msg) return t;
+        if (t.msg == msg and (t.kept or !vt)) return t;
     }
     return null;
 }
@@ -581,27 +667,81 @@ pub fn note(msg: u16, j: u8) void {
 /// The caller asks only when the game's text is the US one.
 pub fn build(msg: u16, widths: []const u8) ?[]const u8 {
     if (!game.active()) return null;
+    // A telepathic tile's hint, or a line naming a prize's dungeon.
+    var prose_buf: [512]u8 = undefined;
+    // The hints and prize lines, and with entrance shuffle Ganon asking
+    // after the silver arrows; with alttpr.com's script they're its own
+    // (script.zig), the Entrance Randomizer's with entrance shuffle.
+    if (!script.on()) {
+        if (hints.ganonLine(msg, g_ram[0xf000 + receipt.kBowTracking])) |p| return layout(p, "", null, widths, &g_out);
+        if (hints.prose(msg, &prose_buf)) |p| {
+            for (hints.revealsNow(msg)) |palace| revealOnMap(palace orelse continue);
+            return layout(p, "", null, widths, &g_out);
+        }
+    }
     const t = template(msg) orelse return null;
+    var name_buf: [64]u8 = undefined;
+    const choice = t.choice;
     if (g_noted) |n| {
         if (n.msg == msg) {
             g_noted = null;
-            return layout(t.prose, kNames[n.j], t.choice, widths, &g_out);
+            const loc = if (where(t.spot)) |w| w.loc else null;
+            return layout(t.prose, nameAt(loc, n.j, &name_buf), choice, widths, &g_out);
         }
     }
     const w = where(t.spot) orelse return null;
     const prose = if (w.done) t.done orelse return null else t.prose;
     const name = if (std.mem.indexOfScalar(u8, prose, '{') != null)
-        kNames[game.giveAt(w.loc) orelse return null]
+        nameAt(w.loc, game.giveAt(w.loc) orelse return null, &name_buf)
     else
         "";
-    return layout(prose, name, t.choice, widths, &g_out);
+    return layout(prose, name, choice, widths, &g_out);
 }
 
-/// Whether build() writes message `msg` again (with the US text, while
-/// randomized): for a line the game's code would rather not show at all
-/// than show wrong in another language.
+/// The name of receipt `j`, handed over at `loc`: a dungeon's key, big key,
+/// map or compass names its dungeon, as its own text does once found
+/// (dungeon_items.zig), since the game's receipt is the same for every
+/// dungeon's.
+fn nameAt(loc: ?game.Loc, j: u8, buf: []u8) []const u8 {
+    const it = game.itemAt(loc orelse return kNames[j]) orelse return kNames[j];
+    return dungeonItemName(it, buf) orelse kNames[j];
+}
+
+fn dungeonItemName(it: game.Item, buf: []u8) ?[]const u8 {
+    const thing = dungeon_items.of(it) orelse return null;
+    const palace = thing.palace orelse return null;
+    const what = switch (thing.class) {
+        .key => "a Small Key to ",
+        .big_key => "the Big Key of ",
+        .map => "the Map of ",
+        .compass => "the Compass of ",
+    };
+    return std.fmt.bufPrint(buf, "{s}{s}", .{ what, dungeon_items.kNames[palace] }) catch null;
+}
+
+/// Has the world map show the prizes prize line `msg` names (hints.zig's
+/// reveals), as talking to Sahasrahla or the bomb shop's owner does
+/// (z3randomizer's MapReveal_Sahasrahla and MapReveal_BombShop).
+pub fn revealPrizes(msg: u16) void {
+    for (hints.revealsNow(msg)) |palace| revealOnMap(palace orelse continue);
+}
+
+/// With maps to find, has the world map show dungeon `palace`'s prize, as
+/// Sahasrahla's and the bomb shop's lines do for the prizes they name
+/// (dungeon_items.zig's kMapOverlay).
+fn revealOnMap(palace: u8) void {
+    if (!dungeon_items.rules().map_on_pickup) return;
+    const at = 0xf000 + @as(usize, dungeon_items.kMapOverlay);
+    const word = std.mem.readInt(u16, g_ram[at..][0..2], .little);
+    std.mem.writeInt(u16, g_ram[at..][0..2], word | dungeon_items.bit(palace), .little);
+}
+
+/// Whether build() writes message `msg` again (while randomized): for a
+/// line the game's code would rather not show at all than show wrong.
 pub fn rewrites(msg: u16) bool {
-    return game.active() and template(msg) != null;
+    if (!game.active()) return false;
+    if (template(msg) != null) return true;
+    return !script.on() and hints.covers(msg);
 }
 
 const testing = std.testing;
@@ -668,6 +808,52 @@ test "every message lays out with every item's name, in the box" {
         }
         if (t.done) |d| _ = layout(d, "", t.choice, &kUsWidths, &out) orelse return error.DidNotFit;
     }
+}
+
+test "a dungeon's item names its dungeon, and every one lays out in every message" {
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("a Small Key to Skull Woods", dungeonItemName(.key_d3, &buf).?);
+    try testing.expectEqualStrings("the Big Key of Ganon's Tower", dungeonItemName(.big_key_a2, &buf).?);
+    try testing.expectEqual(@as(?[]const u8, null), dungeonItemName(.key_gk, &buf));
+    try testing.expectEqual(@as(?[]const u8, null), dungeonItemName(.flippers, &buf));
+    var out: [768]u8 = undefined;
+    for (std.enums.values(game.Item)) |it| {
+        const name = dungeonItemName(it, &buf) orelse continue;
+        for (kTemplates) |t| _ = layout(t.prose, name, t.choice, &kUsWidths, &out) orelse return error.DidNotFit;
+    }
+}
+
+test "every hint and prize line lays out in the box" {
+    const fill = @import("fill.zig");
+    var out: [768]u8 = undefined;
+    var buf: [512]u8 = undefined;
+    var seed: u64 = 1;
+    while (seed <= 40) : (seed += 1) {
+        const w = try fill.generate(seed, .{});
+        var h: hints.Hints = undefined;
+        hints.generate(seed, w.cfg, &w.placed, &h);
+        for (hints.kTiles) |m| {
+            const p = try std.fmt.bufPrint(&buf, "[Window 02]{s}", .{h.get(m).?});
+            const msg = layout(p, "", null, &kUsWidths, &out) orelse {
+                std.debug.print("seed {d}: '{s}' doesn't fit\n", .{ seed, p });
+                return error.DidNotFit;
+            };
+            // The window command first, then the letters.
+            try testing.expectEqualSlices(u8, &.{ 0x6b, 2 }, msg[0..2]);
+        }
+        for ([_]u16{ hints.kMsgSahasrahlaCourage, hints.kMsgBombShop }) |m| {
+            const p = hints.prizeLine(&w.placed, m, &buf) orelse return error.NoPrizeLine;
+            _ = layout(p, "", null, &kUsWidths, &out) orelse return error.DidNotFit;
+        }
+    }
+}
+
+test "a numbered command takes no room, and a space inside one doesn't split a word" {
+    var out: [256]u8 = undefined;
+    const msg = layout("[Window 02]Hi.[Sound 45]", "", null, &kUsWidths, &out).?;
+    try testing.expectEqualSlices(u8, &.{ 0x6b, 2, glyph('H').?, glyph('i').?, glyph('.').?, 0x79, 45 }, msg);
+    try testing.expect(layout("[Window 300]Hi.", "", null, &kUsWidths, &out) == null);
+    try testing.expect(layout("[Wave 2]Hi.", "", null, &kUsWidths, &out) == null);
 }
 
 test "no two templates are for one message" {

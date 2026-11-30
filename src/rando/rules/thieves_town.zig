@@ -49,9 +49,9 @@ fn complete(w: *const r.World, it: *const r.Items) bool {
 fn boss(w: *const r.World, it: *const r.Items) bool {
     return enter(w, it) and
         it.has(.key_d4) and it.has(.big_key_d4) and
-        r.canBeat(.blind, w, it) and
-        (!w.cfg.wild_compasses or it.has(.compass_d4) or w.hasItemAt(.thieves_town_boss, .compass_d4)) and
-        (!w.cfg.wild_maps or it.has(.map_d4) or w.hasItemAt(.thieves_town_boss, .map_d4));
+        r.canBeat(w.boss(.thieves_town), w, it) and
+        (!w.cfg.wildCompasses() or it.has(.compass_d4) or w.hasItemAt(.thieves_town_boss, .compass_d4)) and
+        (!w.cfg.wildMaps() or it.has(.map_d4) or w.hasItemAt(.thieves_town_boss, .map_d4));
 }
 
 fn bossFill(w: *const r.World, item: r.Item, it: *const r.Items) bool {
@@ -68,11 +68,18 @@ fn bossAlways(w: *const r.World, item: r.Item, it: *const r.Items) bool {
     return w.cfg.boss_normal_location and (item == .compass_d4 or item == .map_d4);
 }
 
+/// VT's `config('canBunnyRevive', false)` on its own, which no logic in
+/// config/logic.php turns on: false unless Config ever grows the switch.
+fn canBunnyReviveCfg(c: anytype) bool {
+    return if (@hasDecl(@TypeOf(c), "canBunnyRevive")) c.canBunnyRevive() else false;
+}
+
 fn enter(w: *const r.World, it: *const r.Items) bool {
-    // VT's glitched routes are left out: no glitches.
     return it.has(.rescue_zelda) and
         (w.cfg.item_placement != .basic or
             ((w.cfg.swordless() or it.hasSword(1)) and it.hasHealth(7) and it.hasABottle())) and
-        it.has(.moon_pearl) and
+        (it.has(.moon_pearl) or
+            (it.hasABottle() and w.cfg.canOWYBA()) or
+            (canBunnyReviveCfg(w.cfg) and it.canSpinSpeed())) and
         w.canEnter(.north_west_dark_world, it);
 }

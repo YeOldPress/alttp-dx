@@ -194,7 +194,7 @@ fn compassBottomRight(w: *const r.World, it: *const r.Items) bool {
 fn bigKeyRoom(w: *const r.World, it: *const r.Items) bool {
     return eitherSide(it) and
         it.hasN(.key_a2, 3) and
-        r.canBeat(.armos_knights, w, it);
+        r.canBeat(w.boss(.gt_bottom), w, it);
 }
 
 /// Up the stairs past the middle boss: the mini helmasaur room and the
@@ -202,15 +202,15 @@ fn bigKeyRoom(w: *const r.World, it: *const r.Items) bool {
 fn upstairs(w: *const r.World, it: *const r.Items) bool {
     return it.canShootArrows(1) and it.canLightTorches() and
         it.has(.big_key_a2) and it.hasN(.key_a2, 3) and
-        r.canBeat(.lanmolas, w, it);
+        r.canBeat(w.boss(.gt_middle), w, it);
 }
 
 fn moldormChest(w: *const r.World, it: *const r.Items) bool {
     return it.has(.hookshot) and
         it.canShootArrows(1) and it.canLightTorches() and
         it.has(.big_key_a2) and it.hasN(.key_a2, 4) and
-        r.canBeat(.lanmolas, w, it) and
-        r.canBeat(.moldorm, w, it);
+        r.canBeat(w.boss(.gt_middle), w, it) and
+        r.canBeat(w.boss(.gt_top), w, it);
 }
 
 fn moldormChestFill(w: *const r.World, item: r.Item, it: *const r.Items) bool {
@@ -226,11 +226,16 @@ fn complete(w: *const r.World, it: *const r.Items) bool {
 }
 
 fn enter(w: *const r.World, it: *const r.Items) bool {
-    // VT's glitched routes are left out: no glitches.
     return it.has(.rescue_zelda) and
         (w.cfg.item_placement != .basic or
             ((w.cfg.swordless() or it.hasSword(2)) and it.hasHealth(12) and (it.hasBottle(2) or it.hasArmor(1)))) and
-        it.has(.moon_pearl) and
-        it.crystalCount() >= w.cfg.crystals_tower and
-        w.canEnter(.east_dark_world_death_mountain, it);
+        (((it.has(.moon_pearl) or (w.cfg.canOWYBA() and it.hasABottle())) and
+            ((it.crystalCount() >= w.cfg.crystals_tower and
+                w.canEnter(.east_dark_world_death_mountain, it)) or
+                (((w.cfg.canBootsClip() and it.has(.pegasus_boots)) or
+                    (w.cfg.canSuperSpeed() and it.has(.pegasus_boots) and it.has(.hookshot))) and
+                    w.canEnter(.west_dark_world_death_mountain, it)))) or
+            (w.cfg.canOneFrameClipOW() and
+                (w.cfg.canDungeonRevive() or it.has(.moon_pearl) or
+                    (w.cfg.canOWYBA() and it.hasABottle()))));
 }

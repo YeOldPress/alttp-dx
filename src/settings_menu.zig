@@ -35,6 +35,8 @@ const pad_art = @import("pad_art.zig");
 const achievements = @import("achievements.zig");
 const achievement_list = @import("achievement_list.zig");
 const controls = @import("controls.zig");
+const spoiler_view = @import("spoiler_view.zig");
+const rando_game = @import("rando/game.zig");
 const c = @import("sdl.zig").c;
 const Ppu = @import("snes").ppu_types.Ppu;
 
@@ -75,7 +77,7 @@ fn editable(s: menu.Setting) bool {
 
 /// The settings this screen shows: everything but the randomizer's, which
 /// are chosen before a seed starts and mean nothing to the normal game.
-const kShown = menu.kSettings[0..menu.kRandomizerStart];
+const kShown = menu.kSettings[0..menu.kTrackerStart];
 
 const kIndex = blk: {
     var n: usize = 0;
@@ -102,10 +104,23 @@ const kTabIcons = [_][4]u16{
 };
 
 /// The settings' own tabs, then Controls and Achievements, which aren't
-/// lists of settings.
+/// lists of settings, and while a randomized file's played in the game, its
+/// Spoiler Log.
 const kTabCount = kTabs.len + 2;
 const kControlsTab = kTabs.len;
 const kAchievementsTab = kTabs.len + 1;
+const kSpoilerTab = kTabs.len + 2;
+/// A dungeon map: where everything is.
+const kSpoilerIcon = hud.kHudItemDungeonMap[0].v;
+
+fn hasSpoilerTab() bool {
+    // Not for a race seed's file that keeps its spoilers hidden.
+    return g_origin == .game and rando_game.active() and !rando_game.spoilersHidden();
+}
+
+fn tabCount() usize {
+    return kTabCount + @intFromBool(hasSpoilerTab());
+}
 /// The Power Glove.
 const kControlsIcon = hud.kHudItemGloves[1].v;
 /// The Pendant of Courage.
@@ -226,7 +241,7 @@ fn hasPausePage() bool {
 }
 
 fn pageCount() usize {
-    return kTabCount + @intFromBool(hasPausePage());
+    return tabCount() + @intFromBool(hasPausePage());
 }
 
 fn onPausePage() bool {
@@ -284,6 +299,9 @@ fn open(origin: @TypeOf(g_origin)) bool {
     g_held = 0;
     g_capture = null;
     g_note = "";
+    // The spoilers stay hidden until asked for, every time.
+    g_spoilers_shown = false;
+    g_spoiler_top = 0;
     return true;
 }
 
@@ -369,6 +387,7 @@ pub fn update() void {
     g_tab = currentTab();
     if (g_tab == kControlsTab) return controlsUpdate(step, dirs, pressed_l);
     if (g_tab == kAchievementsTab) return achievementsUpdate(step, dirs);
+    if (g_tab == kSpoilerTab) return spoilerUpdate(step, dirs, pressed_l);
     const count = kTabs[g_tab].count;
     if (step and dirs & kJoypadH_Up != 0) {
         g_row = (g_row + count - 1) % count;
@@ -607,6 +626,8 @@ pub fn drawOver(pixels: [*]u8, pitch: usize, width: usize, height: usize, scale:
             drawControls(cv)
         else if (g_tab == kAchievementsTab)
             drawAchievements(cv)
+        else if (g_tab == kSpoilerTab)
+            drawSpoiler(cv)
         else
             drawList(cv);
     }
@@ -628,8 +649,10 @@ fn drawTabs(cv: gfx.Canvas) void {
             kTabs[page - offset].icon
         else if (page - offset == kControlsTab)
             kControlsIcon
+        else if (page - offset == kAchievementsTab)
+            kAchievementsIcon
         else
-            kAchievementsIcon;
+            kSpoilerIcon;
         cv.icon(x, 16, icon);
         if (page == g_page and g_frame & 0x10 != 0) drawRing(cv, x, 16);
     }
@@ -755,6 +778,8 @@ fn drawFooter(cv: gfx.Canvas) void {
         "[Up][Down] Choose  [A] Change  [B] Done"
     else if (currentTab() == kAchievementsTab)
         "[Up][Down] Choose  [B] Done"
+    else if (currentTab() == kSpoilerTab)
+        (if (g_spoilers_shown) "[Up][Down] Scroll  [Left][Right] Part  [B] Done" else "[A] Show the spoilers  [B] Done")
     else
         "[Up][Down] Choose  [Left][Right] Change  [Y] Info  [B] Done";
     cv.band(192, 24, 0x000000);
@@ -860,6 +885,138 @@ fn drawAchievements(cv: gfx.Canvas) void {
     while (lines.next()) |line| : (y += 14) {
         if (y > 166) break;
         _ = cv.text(24, y, line, if (got.has(picked.id)) kTextNormal else kTextDim);
+    }
+}
+
+// ------------------------------------------------------------- spoiler log
+
+/// Whether the spoilers are showing: not until A's pressed, each time the
+/// menu opens, so turning to the page by accident gives nothing away.
+var g_spoilers_shown = false;
+/// The first row showing.
+var g_spoiler_top: usize = 0;
+const kSpoilerRows = 7;
+const kSpoilerRowH = 15;
+const kSpoilerTop = 68;
+/// The rows' left and right edges, inside the box.
+const kSpoilerLeft = 20;
+const kSpoilerRight = 236;
+
+/// The log's rows as the page shows them: an entry whose two sides don't
+/// fit on one line has what it is on a line of its own beneath.
+const Line = struct { kind: spoiler_view.Kind, left: []const u8 = "", right: []const u8 = "" };
+var g_lines: [1024]Line = undefined;
+var g_line_count: usize = 0;
+/// The rows those lines were laid out from.
+var g_lines_from: ?[*]const spoiler_view.Row = null;
+
+fn spoilerLines() []const Line {
+    const rows = spoiler_view.rows();
+    if (rows.len == 0) return &.{};
+    if (g_lines_from == rows.ptr and g_line_count != 0) return g_lines[0..g_line_count];
+    g_lines_from = rows.ptr;
+    var n: usize = 0;
+    const room = kSpoilerRight - kSpoilerLeft;
+    for (rows) |r| {
+        if (n + 2 > g_lines.len) break;
+        if (r.kind == .entry and r.right.len != 0 and gfx.textWidth(r.left) + 10 + gfx.textWidth(r.right) > room) {
+            g_lines[n] = .{ .kind = .entry, .left = r.left };
+            g_lines[n + 1] = .{ .kind = .entry, .right = r.right };
+            n += 2;
+        } else {
+            g_lines[n] = .{ .kind = r.kind, .left = r.left, .right = r.right };
+            n += 1;
+        }
+    }
+    g_line_count = n;
+    return g_lines[0..n];
+}
+
+fn spoilerUpdate(step: bool, dirs: u8, pressed_l: u8) void {
+    if (!g_spoilers_shown) {
+        if (pressed_l & kJoypadL_A != 0) {
+            g_spoilers_shown = true;
+            vars.sound_effect_2.* = 32;
+        }
+        return;
+    }
+    const lines = spoilerLines();
+    const max_top = lines.len -| kSpoilerRows;
+    const was = g_spoiler_top;
+    if (step and dirs & kJoypadH_Up != 0) {
+        g_spoiler_top -|= 1;
+    } else if (step and dirs & kJoypadH_Down != 0) {
+        g_spoiler_top = @min(g_spoiler_top + 1, max_top);
+    } else if (step and dirs & kJoypadH_Left != 0) {
+        g_spoiler_top = prevPart(lines, g_spoiler_top);
+    } else if (step and dirs & kJoypadH_Right != 0) {
+        g_spoiler_top = @min(nextPart(lines, g_spoiler_top), max_top);
+    }
+    if (g_spoiler_top != was) vars.sound_effect_2.* = 32;
+}
+
+fn prevPart(lines: []const Line, at: usize) usize {
+    var i = at;
+    while (i > 0) {
+        i -= 1;
+        if (lines[i].kind == .heading) return i;
+    }
+    return 0;
+}
+
+fn nextPart(lines: []const Line, at: usize) usize {
+    var i = at + 1;
+    while (i < lines.len) : (i += 1) {
+        if (lines[i].kind == .heading) return i;
+    }
+    return at;
+}
+
+/// The seed's spoiler log: hidden until asked for, then a part's heading
+/// in yellow and each setting or location, dim, with what it is beside it.
+fn drawSpoiler(cv: gfx.Canvas) void {
+    cv.box(8, 46, 30, 18, kFramePalette);
+    var title_buf: [48]u8 = undefined;
+    const title = if (rando_game.race() != null)
+        "Spoiler Log  Race Seed"
+    else
+        std.fmt.bufPrint(&title_buf, "Spoiler Log  Seed {d}", .{rando_game.seed()}) catch "Spoiler Log";
+    _ = cv.text(24, 52, title, kTextSelected);
+    if (!g_spoilers_shown) {
+        var y: i32 = 80;
+        var lines = WordWrap{ .text = "Where this seed put everything, and what it's made with. It gives the game away, so it waits until you ask.", .width = 208 };
+        while (lines.next()) |line| : (y += 16) _ = cv.text(24, y, line, kTextNormal);
+        _ = cv.text(24, y + 12, "Press [A] to show it.", kTextDim);
+        return;
+    }
+    const lines = spoilerLines();
+    if (lines.len == 0) {
+        _ = cv.text(24, 80, "This seed's log can't be made.", kTextDim);
+        return;
+    }
+    g_spoiler_top = @min(g_spoiler_top, lines.len -| kSpoilerRows);
+    for (0..kSpoilerRows) |i| {
+        const at = g_spoiler_top + i;
+        if (at >= lines.len) break;
+        const l = lines[at];
+        const y: i32 = kSpoilerTop + @as(i32, @intCast(i)) * kSpoilerRowH;
+        switch (l.kind) {
+            .gap => {},
+            .heading => _ = cv.text(kSpoilerLeft, y, l.left, kTextSelected),
+            .entry => {
+                if (l.left.len != 0) _ = cv.text(kSpoilerLeft + 4, y, l.left, kTextDim);
+                if (l.right.len != 0) _ = cv.text(kSpoilerRight - gfx.textWidth(l.right), y, l.right, kTextNormal);
+            },
+        }
+    }
+    // How far down, at the box's right edge.
+    if (lines.len > kSpoilerRows) {
+        const track_h: i32 = kSpoilerRows * kSpoilerRowH;
+        const n: i32 = @intCast(lines.len);
+        const bar_h = @max(6, @divTrunc(track_h * kSpoilerRows, n));
+        const bar_y = kSpoilerTop + @divTrunc((track_h - bar_h) * @as(i32, @intCast(g_spoiler_top)), @max(1, n - kSpoilerRows));
+        cv.fill(240, kSpoilerTop, 2, track_h, 0x303848);
+        cv.fill(240, bar_y, 2, bar_h, kYellow);
     }
 }
 
@@ -1024,8 +1181,8 @@ test "the pause page's words are all in the font" {
     }
 }
 
-test "the tabs fit the box with and without the pause page" {
-    for ([_]usize{ kTabCount, kTabCount + 1 }) |n| {
+test "the tabs fit the box with and without the pause page and the spoiler log" {
+    for ([_]usize{ kTabCount, kTabCount + 1, kTabCount + 2 }) |n| {
         const spacing = 176 / (n - 1);
         try testing.expect(30 + (n - 1) * spacing + 16 <= 232);
     }

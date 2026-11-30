@@ -27,11 +27,21 @@
 //!       a silver bow, each one higher once there are arrows to shoot (the
 //!       HUD sees to that), so 0x0b sets 1 and 0x3b sets 3. Neither gives
 //!       arrows, as neither does in VT; 0x3a, "bow and arrows", sets the
-//!       same 1 as 0x0b, only with no text, so 0x0b it is.
+//!       same 1 as 0x0b, only with no text, so 0x0b it is. VT's alternate
+//!       progressive bow (0x65, game.altBow) is the same; it only marks
+//!       z3randomizer's BowTracking differently (track).
 //!
 //! Past the top level each gives the top level again, as z3randomizer does
 //! with no progressive limit set: the text and the jingle, and nothing
-//! changes. VT's v1 pool never has more than the levels there are.
+//! changes.
+//!
+//! The Item Pool setting works the way VT has it: hard and expert keep the
+//! normal pool, and the game swaps what's past each limit for twenty rupees
+//! as it's handed over (limited, from Config.overflow): VT's
+//! setLimitProgressiveSword and friends, and its setSubstitutions for the
+//! boss hearts, pieces of heart and a second lamp, which z3randomizer's
+//! newitems.asm counts in ItemLimitCounts. The normal pool never reaches a
+//! limit, so it plays as before.
 //!
 //! The flute: VT's OcarinaInactive is the flute as the haunted grove's
 //! digging spot gives it, the one that has to be played at Kakariko's
@@ -55,6 +65,7 @@
 //! does.
 const std = @import("std");
 const items = @import("items.zig");
+const dungeon_items = @import("dungeon_items.zig");
 
 const Item = items.Item;
 
@@ -82,8 +93,13 @@ pub const kBottles = 0x35c;
 /// z3randomizer's InventoryTracking (sram.asm), which the tracker reads:
 /// which of the items that share an inventory slot have been found.
 pub const kInventoryTracking = 0x38c;
-/// z3randomizer's BowTracking: 0x80 the bow, 0x40 silver arrows.
+/// z3randomizer's BowTracking: 0x80 the bow, 0x40 silver arrows, 0x10 a
+/// progressive bow, 0x20 the alternate progressive bow.
 pub const kBowTracking = 0x38e;
+/// z3randomizer's ItemLimitCounts ($7EF390): how many of each item with a
+/// substitution rule have been received, one byte a rule (kSubstitutions'
+/// order).
+pub const kItemLimitCounts = 0x390;
 
 // The receipt numbers past the game's own, in z3randomizer's numbering.
 pub const kBombCapacity50 = 0x4c;
@@ -91,18 +107,110 @@ pub const kArrowCapacity70 = 0x4d;
 pub const kHalfMagic = 0x4e;
 pub const kQuarterMagic = 0x4f;
 pub const kMasterSword = 0x50;
-/// How many receipt numbers the game's tables have: its own 0x4c and the
-/// five above.
-pub const kReceiptCount = 0x51;
+/// The goal items (goals.zig): the Triforce, a power star, a Triforce piece.
+pub const kTriforce = 0x6a;
+pub const kPowerStar = 0x6b;
+pub const kTriforcePiece = 0x6c;
+/// How many receipt numbers the game's tables have: its own 0x4c, the five
+/// above, and z3randomizer's on up to the goal items, of which only those
+/// three are given (covered).
+pub const kReceiptCount = 0x6d;
+
+/// Whether receipt number `b` is one the tables give as itself.
+pub fn covered(b: u8) bool {
+    return b <= kMasterSword or (b >= kTriforce and b <= kTriforcePiece);
+}
 
 /// What's given for an item the game has no receipt for (VT's capacity
-/// upgrades, the lone silver arrows, the Triforce, "nothing"), none of which
+/// upgrades, the lone silver arrows, "nothing"), none of which
 /// v1's pool has: a green rupee, rather than an index past the tables.
 pub const kFallback = 0x34;
 
 /// The receipt number to hand over for `item` right now, from what Link has.
+/// A dungeon item's dungeon is noted for the receipt to credit
+/// (dungeon_items.zig), since its receipt number is the plain key, big key,
+/// map or compass.
 pub fn byteFor(item: Item) u8 {
+    dungeon_items.noteGiving(item);
+    g_bow_pending = 0;
+    const game = @import("game.zig");
+    if (game.active()) {
+        if (limited(item, sram(), game.config().overflow())) |b| return b;
+    }
+    g_bow_pending = bowBits(item);
     return byteIn(item, sram());
+}
+
+/// z3randomizer's HandleBowTracking bit for a progressive bow, picked up:
+/// 0x10 for 0x64, 0x20 for 0x64's alternate, 0x65 (game.altBow), which
+/// DialogGanon2 reads.
+fn bowBits(item: Item) u8 {
+    return switch (item) {
+        .progressive_bow => 0x10,
+        .progressive_bow_alternate => 0x20,
+        else => 0,
+    };
+}
+
+/// The bit of the progressive bow byteFor last handed out, for the receipt
+/// that follows in the same breath to note (track): z3randomizer sets it
+/// as the bow's received, from its own item number, before working out
+/// which bow that is.
+var g_bow_pending: u8 = 0;
+
+/// What's given in place of an item past its limit.
+pub const kOverflowByte = 0x47;
+
+/// VT's setSubstitutions rules that this game can reach: receipt number,
+/// how many may be received, and (in limited) the replacement. Their
+/// counts are kept at kItemLimitCounts, in this order.
+const Substitution = enum(u8) {
+    lamp = 0x12,
+    boss_heart_container = 0x3e,
+    piece_of_heart = 0x17,
+};
+const kSubstitutions = [_]Substitution{ .lamp, .boss_heart_container, .piece_of_heart };
+
+fn substitutionIndex(j: u8) ?usize {
+    for (kSubstitutions, 0..) |r, i| {
+        if (@backingInt(r) == j) return i;
+    }
+    return null;
+}
+
+/// The receipt for `item` when it's past its limit under `o` with Link's
+/// inventory in `block`, or null when it isn't: a progressive sword,
+/// shield, mail or bow past the pool's levels, a bottle past the bottles,
+/// a second lamp, or a boss heart or piece of heart past the pool's count
+/// (VT's setLimitProgressive*, setLimitBottle and setSubstitutions; the
+/// lamp's replacement is five rupees).
+pub fn limited(item: Item, block: []const u8, o: @import("world.zig").Config.Overflow) ?u8 {
+    const past = switch (item) {
+        .progressive_sword => (if (block[kSword] == 0xff) 0 else block[kSword]) >= o.sword,
+        .progressive_shield => block[kShield] >= o.shield,
+        .progressive_armor => block[kArmor] >= o.armor,
+        .progressive_bow, .progressive_bow_alternate => @as(u8, switch (block[kBow]) {
+            0 => 0,
+            1, 2 => 1,
+            else => 2,
+        }) >= o.bow,
+        else => blk: {
+            if (items.kind(item) == .bottle) {
+                var n: u8 = 0;
+                for (0..4) |i| n += @intFromBool(block[kBottles + i] != 0);
+                break :blk n >= o.bottle;
+            }
+            const i = substitutionIndex(items.byte(item)) orelse return null;
+            const limit: u8 = switch (kSubstitutions[i]) {
+                .lamp => 1,
+                .boss_heart_container => o.boss_heart_container,
+                .piece_of_heart => o.piece_of_heart,
+            };
+            if (block[kItemLimitCounts + i] < limit) return null;
+            return if (kSubstitutions[i] == .lamp) 0x35 else kOverflowByte;
+        },
+    };
+    return if (past) kOverflowByte else null;
 }
 
 /// byteFor, with Link's inventory read from save block `block`.
@@ -121,11 +229,14 @@ pub fn byteIn(item: Item, block: []const u8) u8 {
         },
         .progressive_armor => if (block[kArmor] == 0) 0x22 else 0x23,
         .progressive_glove => if (block[kGloves] == 0) 0x1b else 0x1c,
-        .progressive_bow => if (block[kBow] == 0) 0x0b else 0x3b,
+        .progressive_bow, .progressive_bow_alternate => if (block[kBow] == 0) 0x0b else 0x3b,
         .ocarina_inactive => 0x4a,
+        // Retro's key for any door is a small key (dungeon_items.zig puts
+        // it on the one counter), as z3randomizer's 0xaf is.
+        .key_gk => 0x24,
         else => {
             const b = items.byte(item);
-            return if (b < kReceiptCount) b else kFallback;
+            return if (covered(b)) b else kFallback;
         },
     };
 }
@@ -159,8 +270,14 @@ pub fn keepsBetter(slot: u16, value: u8, block: []const u8) bool {
 /// one: kInventoryTracking's 0x80 blue boomerang, 0x40 red, 0x20 mushroom
 /// (with 0x08, "had the mushroom", which stays once the witch takes it, as
 /// z3randomizer and the tracker have it), 0x10 powder, 0x04 shovel, 0x02 the flute asleep, 0x01 awake; and
-/// kBowTracking's 0x80 bow, 0x40 silver arrows.
+/// kBowTracking's 0x80 bow, 0x40 silver arrows, and with a progressive bow
+/// 0x10, or 0x20 for VT's alternate (HandleBowTracking). The items with a
+/// substitution rule are counted at kItemLimitCounts.
 pub fn track(j: u8, block: []u8) void {
+    if (substitutionIndex(j)) |i| block[kItemLimitCounts + i] +|= 1;
+    const bow_bits = g_bow_pending;
+    g_bow_pending = 0;
+    if (j == 0x0b or j == 0x3b) block[kBowTracking] |= bow_bits;
     switch (j) {
         0x0c => block[kInventoryTracking] |= 0x80,
         0x2a => block[kInventoryTracking] |= 0x40,
@@ -287,7 +404,9 @@ test "the flute comes awake, everything else as items.byte has it" {
     try testing.expectEqual(@as(u8, 0x4e), byteIn(.half_magic, &block));
     try testing.expectEqual(@as(u8, 0x46), byteIn(.three_hundred_rupees, &block));
     try testing.expectEqual(kFallback, byteIn(.bomb_upgrade5, &block));
-    try testing.expectEqual(kFallback, byteIn(.triforce, &block));
+    try testing.expectEqual(@as(u8, kTriforce), byteIn(.triforce, &block));
+    try testing.expectEqual(@as(u8, kTriforcePiece), byteIn(.triforce_piece, &block));
+    try testing.expectEqual(@as(u8, 0x24), byteIn(.key_gk, &block));
 }
 
 test "a shared slot keeps the better item, and the tracking bytes say what was found" {
@@ -304,6 +423,35 @@ test "a shared slot keeps the better item, and the tracking bytes say what was f
     try testing.expectEqual(@as(u8, 0xc0), block[kBowTracking]);
 }
 
+test "VT's alternate progressive bow is a progressive bow, noted as 0x65 is" {
+    const Config = @import("world.zig").Config;
+    // Handed over as the progressive bow is, and limited the same.
+    for ([_]u8{ 0, 1, 3 }) |level| {
+        const block = blockWith(&.{.{ kBow, level }});
+        try testing.expectEqual(byteIn(.progressive_bow, &block), byteIn(.progressive_bow_alternate, &block));
+        const hard = (Config{ .item_pool = .hard }).overflow();
+        try testing.expectEqual(limited(.progressive_bow, &block, hard), limited(.progressive_bow_alternate, &block, hard));
+    }
+    // HandleBowTracking: 0x20 for the alternate as it's received, 0x10
+    // for the other, and nothing for a bow that isn't progressive.
+    var block = blockWith(&.{});
+    g_bow_pending = bowBits(.progressive_bow_alternate);
+    track(0x0b, &block);
+    try testing.expectEqual(@as(u8, 0xa0), block[kBowTracking]);
+    g_bow_pending = bowBits(.progressive_bow);
+    track(0x3b, &block);
+    try testing.expectEqual(@as(u8, 0xf0), block[kBowTracking]);
+    block = blockWith(&.{});
+    g_bow_pending = bowBits(.bow);
+    track(0x0b, &block);
+    try testing.expectEqual(@as(u8, 0x80), block[kBowTracking]);
+    // A bit noted is taken by the next receipt, whatever it is.
+    g_bow_pending = bowBits(.progressive_bow_alternate);
+    track(0x2a, &block);
+    track(0x0b, &block);
+    try testing.expectEqual(@as(u8, 0x80), block[kBowTracking]);
+}
+
 test "the first bottle found is chosen for the item menu" {
     var block = blockWith(&.{.{ kBottles + 2, 3 }});
     afterReceive(&block);
@@ -311,4 +459,48 @@ test "the first bottle found is chosen for the item menu" {
     block[kBottles] = 2;
     afterReceive(&block);
     try testing.expectEqual(@as(u8, 3), block[kBottleIndex]);
+}
+
+test "the hard and expert pools swap what's past each limit for rupees" {
+    const Config = @import("world.zig").Config;
+    const normal = (Config{}).overflow();
+    const hard = (Config{ .item_pool = .hard }).overflow();
+    const expert = (Config{ .item_pool = .expert }).overflow();
+    // A third sword: normal and hard give it, expert's limit is two.
+    var block = blockWith(&.{.{ kSword, 2 }});
+    try testing.expectEqual(@as(?u8, null), limited(.progressive_sword, &block, normal));
+    try testing.expectEqual(@as(?u8, null), limited(.progressive_sword, &block, hard));
+    try testing.expectEqual(@as(?u8, kOverflowByte), limited(.progressive_sword, &block, expert));
+    // Mail: none past green in hard.
+    block = blockWith(&.{});
+    try testing.expectEqual(@as(?u8, null), limited(.progressive_armor, &block, normal));
+    try testing.expectEqual(@as(?u8, kOverflowByte), limited(.progressive_armor, &block, hard));
+    // The seventh boss heart in hard, counted as they're handed over.
+    for (0..6) |_| track(0x3e, &block);
+    try testing.expectEqual(@as(?u8, null), limited(.boss_heart_container, &block, normal));
+    try testing.expectEqual(@as(?u8, kOverflowByte), limited(.boss_heart_container, &block, hard));
+    // A second lamp is five rupees whatever the pool.
+    try testing.expectEqual(@as(?u8, null), limited(.lamp, &block, normal));
+    track(0x12, &block);
+    try testing.expectEqual(@as(?u8, 0x35), limited(.lamp, &block, normal));
+    // Anything else is never limited.
+    try testing.expectEqual(@as(?u8, null), limited(.hookshot, &block, expert));
+}
+
+test "the normal pool never reaches a limit" {
+    const Config = @import("world.zig").Config;
+    const o = (Config{}).overflow();
+    var block = blockWith(&.{});
+    for (0..4) |level| {
+        block[kSword] = @intCast(level);
+        try testing.expectEqual(level >= 4, limited(.progressive_sword, &block, o) != null);
+    }
+    for (0..10) |_| {
+        try testing.expectEqual(@as(?u8, null), limited(.boss_heart_container, &block, o));
+        track(0x3e, &block);
+    }
+    for (0..24) |_| {
+        try testing.expectEqual(@as(?u8, null), limited(.piece_of_heart, &block, o));
+        track(0x17, &block);
+    }
 }

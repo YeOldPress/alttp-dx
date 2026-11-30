@@ -328,6 +328,27 @@ pub const Loc = enum(u8) {
 
 pub const LocInfo = struct { name: []const u8, kind: Kind, addr: u32, region: Region };
 
+/// The region `loc` is in, Inverted's (`inverted`) or everyone else's, the
+/// one kLocs gives. VT's World\Inverted moves four: Link's House to the
+/// South Dark World (the Bomb Shop's door, where Link lives there), Ganon's
+/// event to the North East Light World (he's under the castle), and the
+/// Ether Tablet and Spectacle Rock to East Death Mountain, the side the way
+/// up reaches.
+///
+/// It also adds the Bomb Merchant to the South Light World, a prize event
+/// that holds the Big Red Bomb; that's no location here, the rules asking
+/// for the bomb ask for the merchant (rules_inverted/common.zig's
+/// bigRedBomb), so the locations stay the same in every mode.
+pub fn regionIn(loc: Loc, inverted: bool) Region {
+    if (inverted) switch (loc) {
+        .links_house => return .south_dark_world,
+        .ganon => return .north_east_light_world,
+        .ether_tablet, .spectacle_rock => return .east_death_mountain,
+        else => {},
+    };
+    return kLocs[@backingInt(loc)].region;
+}
+
 pub const kLocs = [_]LocInfo{
     .{ .name = "Sahasrahla's Hut - Left", .kind = .chest, .addr = 0xEA82, .region = .north_east_light_world },
     .{ .name = "Sahasrahla's Hut - Middle", .kind = .chest, .addr = 0xEA85, .region = .north_east_light_world },

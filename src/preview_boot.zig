@@ -9,7 +9,6 @@
 //! (messaging.dungeonContinueEntrance). Graphics, the HUD and Link are all
 //! loaded the game's own way, so the room looks as it does in play.
 const std = @import("std");
-const open_mode = @import("rando/open_mode.zig");
 const rando_game = @import("rando/game.zig");
 const rando_save = @import("rando/save.zig");
 
@@ -69,9 +68,14 @@ pub fn spotNamed(name: []const u8) ?Spot {
 }
 
 /// A brand-new file instead, as the game makes one when it's named, set up
-/// for the randomizer's Open mode (rando/open_mode.zig) when a seed's being
-/// played: it starts the way a new file does, at the menu of places to start.
+/// for the seed's world state (rando/new_file.zig) when one's being played:
+/// it starts the way a new file does (in Open mode, at the menu of places to
+/// start; in Standard, in bed on the rainy night).
 pub var new_file = false;
+
+/// The boss of `room` already beaten (BOSS=1), so its prize falls as Link
+/// comes in: a way to see what a dungeon gives.
+pub var boss_beaten = false;
 
 /// Whether the game's booting for a picture.
 pub fn active() bool {
@@ -84,8 +88,9 @@ var g_booted = false;
 
 /// What NameFile_DoTheNaming (select_file.zig) puts in a new file: the
 /// Kakariko bomb hut and brewery walls open, the death counter, three
-/// hearts and the abilities Link starts with. Then Open mode's bytes, and
-/// the seed's marker, when a seed's being played.
+/// hearts and the abilities Link starts with. Then the seed's marker and
+/// its world state and starting items (rando/new_file.zig), when a seed's
+/// being played.
 fn newFileSave(block: []u8) void {
     @memset(block[0..0x500], 0);
     std.mem.writeInt(u16, block[0x20c..][0..2], 0xf000, .little);
@@ -95,8 +100,17 @@ fn newFileSave(block: []u8) void {
     block[0x36d] = 0x18;
     block[0x379] = 0xf8;
     if (rando_game.active()) {
-        rando_save.write(block, .{ .seed = rando_game.seed() });
-        open_mode.applyNewFile(block);
+        rando_save.write(block, rando_game.seed(), rando_game.config());
+        rando_save.setRace(block, rando_game.race());
+        @import("rando/new_file.zig").apply(block, rando_game.world());
+        // Booting into a room on a Standard file: the uncle's left the house
+        // already, as he has by the time Link's anywhere else, or every room
+        // would put Link to bed.
+        if (entrance != null) block[0x3c6] |= 0x10;
+        // And in as though by the entrance's own door, whose number the
+        // single-entrance caves share with their entrance, so a shop knows
+        // itself and a take-any cave leads where it does (rando/retro.zig).
+        if (entrance) |e| entrance = @import("rando/retro.zig").doorEntrance(e -% 1, e);
     }
     std.mem.writeInt(u16, block[0x3e5..][0..2], 0x55aa, .little);
 }
@@ -123,5 +137,7 @@ pub fn fillSave(block: []u8) void {
         block[0x3ca] = 0x40;
         block[0x357] = 1; // the Moon Pearl, to be Link there and not a bunny
     }
+    // The room's boss flag (0x8000 of its state bits, kept as 0x800).
+    if (boss_beaten and room != null) block[@as(usize, room.?) * 2 + 1] |= 0x08;
     std.mem.writeInt(u16, block[0x3e5..][0..2], 0x55aa, .little);
 }
