@@ -3801,6 +3801,7 @@ pub export fn SpriteExplode_SpawnEA(k: c_int) callconv(.c) void {
     vars.tmp_counter.* = vars.sprite_type[ki];
     var info: SpriteSpawnInfo = undefined;
     const j = Sprite_SpawnDynamicallyEx(k, 0xea, &info, 14);
+    if (j < 0) return;
     Sprite_SetSpawnedCoordinates(j, &info);
     const ji: usize = @intCast(j);
     vars.sprite_z_vel[ji] = 32;
