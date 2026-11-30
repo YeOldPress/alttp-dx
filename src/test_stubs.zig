@@ -120,7 +120,7 @@ export fn Sprite_TransmuteToBomb(k: c_int) void {
 export fn GarnishAlloc() c_int {
     stub("GarnishAlloc");
 }
-export fn OldMan_RevertToSprite(k: c_int) void {
+export fn OldMan_RevertToSprite(k: c_int) bool {
     _ = k;
     stub("OldMan_RevertToSprite");
 }
