@@ -5312,8 +5312,12 @@ pub export fn Ancilla2B_SpinAttackSparkleB(k: c_int) callconv(.c) void { // 88d8
             if (vars.ancilla_arr1[i] == 3)
                 swordbeam_var1().* = (swordbeam_var1().* +% 9) & 0x3f;
         }
+        // Two values of t have no picture: 3 is the spark's blink-off beat,
+        // and 255 is what Transmute leaves behind until a submodule-0 frame
+        // rolls it over to 0. Start the spin as a transition kicks in and
+        // the draw arrives first; the SNES drew a garbage tile, we skip it.
         const t = vars.ancilla_arr1[i];
-        if (t != 3) {
+        if (t < tables.kSpinSpark_Char2.len) {
             const pt = Sparkle_PrepOamFromRadial(Ancilla_GetRadialProjection(swordbeam_var1().*, swordbeam_var2().*));
             Ancilla_SetOam(oam, pt.x, pt.y, tables.kSpinSpark_Char2[t], 4 | @as(u8, @truncate(vars.oam_priority_value.* >> 8)), 0);
         }
