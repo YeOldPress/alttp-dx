@@ -683,6 +683,7 @@ fn renderToFile(ref_arg: [*:0]const u8, script: [*:0]const u8, out: [*:0]const u
     ZeldaDrawPpuFrame(@ptrCast(pixels.ptr), width * 4, g_ppu_render_flags & ~kPpuRenderFlags_4x4Mode7);
     title_dx.drawOver(@ptrCast(pixels.ptr), width * 4, width, height, 1);
     @import("select_file.zig").drawOver(@ptrCast(pixels.ptr), width * 4, width, height, 1);
+    @import("retry_room.zig").drawOver(@ptrCast(pixels.ptr), width * 4, width, height, 1);
     settings_menu.drawOver(@ptrCast(pixels.ptr), width * 4, width, height, 1);
     lighting.g_gpu = false;
     const light = lighting.takeGpuFrame(@ptrCast(pixels.ptr), width * 4);
@@ -877,6 +878,7 @@ fn drawFrame(pixel_buffer: [*c]u8, pitch: c_int, render_scale: c_int) void {
     lighting.g_gpu = false;
     title_dx.drawOver(pixel_buffer, @intCast(pitch), @intCast(g_snes_width), @intCast(g_snes_height), @intCast(render_scale));
     @import("select_file.zig").drawOver(pixel_buffer, @intCast(pitch), @intCast(g_snes_width), @intCast(g_snes_height), @intCast(render_scale));
+    @import("retry_room.zig").drawOver(pixel_buffer, @intCast(pitch), @intCast(g_snes_width), @intCast(g_snes_height), @intCast(render_scale));
     settings_menu.drawOver(pixel_buffer, @intCast(pitch), @intCast(g_snes_width), @intCast(g_snes_height), @intCast(render_scale));
     achievements.hidden = settings_menu.isOpen();
     achievements.drawOver(pixel_buffer, @intCast(pitch), @intCast(g_snes_width), @intCast(g_snes_height), @intCast(render_scale));

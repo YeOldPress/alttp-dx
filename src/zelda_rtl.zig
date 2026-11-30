@@ -13,6 +13,7 @@ const dungeon = @import("dungeon.zig");
 const dungeon_wide = @import("dungeon_wide.zig");
 const overworld_wide = @import("overworld_wide.zig");
 const settings_menu = @import("settings_menu.zig");
+const retry_room = @import("retry_room.zig");
 const hud_second_item = @import("hud_second_item.zig");
 const rtl = @import("zelda_rtl_types.zig");
 const features = @import("features.zig");
@@ -728,6 +729,7 @@ fn InternalSaveLoad(func: *const SaveLoadFunc, ctx: ?*anyopaque) void {
 
 pub export fn ZeldaReset(preserve_sram: bool) callconv(.c) void {
     frame_ctr_dbg = 0;
+    retry_room.forget();
     dma_mod.dma_reset(zenvDma());
     ppu_mod.ppu_reset(zenvPpu());
     @memset(g_ram[0..0x20000], 0);
@@ -758,6 +760,28 @@ fn SaveSnesState(func: *const SaveLoadFunc, ctx: ?*anyopaque) void {
     audio.ZeldaSaveMusicStateToRam_Locked();
     InternalSaveLoad(func, ctx);
     main_mod.ZeldaApuUnlock();
+}
+
+/// The whole machine as it is between frames, for Retry Room
+/// (retry_room.zig) to come back to.
+pub fn snapshotState(arr: *ByteArray) void {
+    arr.size = 0;
+    SaveSnesState(&saveFunc, arr);
+}
+
+/// Puts back a snapshot from snapshotState, all but the save files: they stay
+/// as they are on the cartridge now, the way a death never touches them. The
+/// key log starts again from here, so a quick save made afterwards still
+/// replays to where it was made.
+pub fn restoreState(arr: *const ByteArray) void {
+    var sram: [0x2000]u8 = undefined;
+    @memcpy(&sram, g_zenv.sram.?[0..0x2000]);
+    var state = LoadFuncState{ .p = arr.data.?, .pend = arr.data.? + arr.size };
+    LoadSnesState(&loadFunc, &state);
+    std.debug.assert(state.p == state.pend);
+    @memcpy(g_zenv.sram.?[0..0x2000], &sram);
+    EmuSynchronizeWholeState();
+    StateRecorder_ClearKeyLog(&state_recorder);
 }
 
 const StateRecorder = struct {
@@ -1051,6 +1075,8 @@ pub export fn ZeldaRunFrame(inputs_in: c_int) callconv(.c) bool {
     if (is_replay) {
         inputs = StateRecorder_ReadNextReplayState(&state_recorder);
     } else {
+        // Retry Room keeps its snapshot, or goes back to it, between frames.
+        inputs = retry_room.beforeFrame(inputs);
         StateRecorder_Record(&state_recorder, @truncate(@as(c_uint, @bitCast(inputs))));
 
         // This is whether APUI00 is true or false, this is used by the ancilla code.
@@ -1171,6 +1197,7 @@ pub export fn SaveLoadSlot(cmd: c_int, which: c_int) callconv(.c) void {
             @as([*:0]const u8, "Replaying"), which);
 
         if (cmd != kSaveLoad_Save) {
+            retry_room.forget();
             StateRecorder_Load(&state_recorder, file, cmd == kSaveLoad_Replay);
             // A quick save of a randomized file plays its seed, and one of an
             // ordinary file plays the game as it comes. It's the game the

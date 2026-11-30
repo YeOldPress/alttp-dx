@@ -891,6 +891,9 @@ pub export fn GameOver_SaveAndOrContinue() callconv(.c) void {
     // so this branch is always taken.
     Animate_GAMEOVER_Letters();
 
+    // Retry Room's choice comes first, over this one (retry_room.zig).
+    if (@import("retry_room.zig").atGameOver()) return;
+
     // `goto do_inc` jumps into the nested if, past the counter handling.
     var changed = false;
     var inc = false;

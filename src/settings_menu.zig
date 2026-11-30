@@ -1312,6 +1312,7 @@ const kDiffRows = [_]DiffRow{
     .{ .label = "Hearts", .about = "More When Low drops a heart, while the low health warning is sounding, where an enemy would have dropped nothing. None keeps hearts from dropping at all.", .values = &.{ "None", "Normal", "More When Low" } },
     .{ .label = "Pit Falls", .about = "Whether falling into a pit that hurts takes health.", .values = &.{ "Hurt", "Safe" } },
     .{ .label = "Magic and Ammo", .about = "Half Magic halves what items cost, on top of any magic upgrade. Free uses up no magic, arrows or bombs.", .values = &.{ "Normal", "Half Magic", "Free" } },
+    .{ .label = "Game Over", .about = "Retry Room offers, when Link falls, to go back to the moment he came into the room or area, with at least the hearts Continue would give him. The usual choices are still there too.", .values = &.{ "Normal", "Retry Room" } },
 };
 
 fn indexIn(comptime T: type, order: []const T, value: T) usize {
@@ -1332,6 +1333,7 @@ fn diffValue(row: usize, r: difficulty.Rules) []const u8 {
         4 => kDiffRows[4].values[indexIn(difficulty.Hearts, &kHeartsOrder, r.hearts)],
         5 => kDiffRows[5].values[@intFromBool(r.safe_falls)],
         6 => kDiffRows[6].values[indexIn(difficulty.Magic, &kMagicOrder, r.magic)],
+        7 => kDiffRows[7].values[@intFromEnum(r.death)],
         else => "",
     };
 }
@@ -1360,6 +1362,7 @@ fn diffStep(row: usize, r: difficulty.Rules, dir: i32) difficulty.Rules {
         4 => next.hearts = stepIn(difficulty.Hearts, &kHeartsOrder, r.hearts, dir),
         5 => next.safe_falls = !r.safe_falls,
         6 => next.magic = stepIn(difficulty.Magic, &kMagicOrder, r.magic, dir),
+        7 => next.death = if (r.death == .game_over) .retry_room else .game_over,
         else => {},
     }
     return next;
@@ -1390,9 +1393,9 @@ fn drawDifficulty(cv: gfx.Canvas) void {
     const note = if (r.easier() or r.assisted) "No achievements" else "Kept when you save";
     _ = cv.text(222 - gfx.textWidth(note), 52, note, kTextDim);
     for (kDiffRows, 0..) |row, i| {
-        const y: i32 = 70 + @as(i32, @intCast(i)) * 16;
+        const y: i32 = 70 + @as(i32, @intCast(i)) * 14;
         const selected = i == g_row;
-        if (selected) cv.fill(18, y - 1, 212, 16, kRowHighlight);
+        if (selected) cv.fill(18, y - 1, 212, 14, kRowHighlight);
         const colors = if (selected) kTextSelected else kTextNormal;
         _ = cv.text(24, y, row.label, colors);
         const shown = diffValue(i, r);
@@ -1426,7 +1429,7 @@ var g_picker_slot: ?usize = null;
 var g_picker_row: usize = 1;
 
 const kPickerAbout = [_][]const u8{
-    "Half damage, more hearts and safe pits. No achievements.",
+    "Half damage, more hearts, safe pits and retries. No achievements.",
     "The game as it was made.",
     "Double damage and no hearts from enemies, grass or pots.",
 };
