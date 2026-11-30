@@ -2589,8 +2589,20 @@ pub export fn Sprite_CreateDeflectedArrow(k: c_int) callconv(.c) void {
     vars.sprite_x_vel[j] = vars.ancilla_x_vel[i];
     vars.sprite_y_vel[j] = vars.ancilla_y_vel[i];
     vars.sprite_floor[j] = vars.link_is_on_lower_level.*;
+    // Sprite_SpawnDynamically takes a parent *sprite* and hands the child its
+    // sprite_D. `k` is an ancilla slot, so the new arrow got the direction of
+    // whatever sprite sat in sprite slot `k`, which can be anything at all.
+    // EnemyArrow_Draw runs before the ricochet code sets a spinning direction,
+    // and with a stranger's direction above 3 it read past its tables. Point
+    // the bounced arrow the way Link's arrow was flying instead.
+    vars.sprite_D[j] = kDeflectedArrow_Dir[vars.ancilla_dir[i] & 3];
     sprite.Sprite_PlaceWeaponTink(slot);
 }
+
+/// Link's arrows fly 0 up, 1 down, 2 left, 3 right (kShootBow_Xvel/Yvel);
+/// an enemy arrow's sprite_D is 0 right, 1 left, 2 down, 3 up
+/// (kJavelinProjectile_Xvel/Yvel, kEnemyArrow_Draw_X/Y).
+const kDeflectedArrow_Dir = [4]u8{ 3, 2, 1, 0 };
 
 pub export fn Ancilla16_HitStars(k: c_int) callconv(.c) void {
     const i: usize = @intCast(k);
@@ -3724,13 +3736,19 @@ fn placeFromLink(k: usize, x: i16, y: i16) void {
     Ancilla_SetXY(@intCast(k), vars.link_x_coord.* +% signedOffset(x), vars.link_y_coord.* +% signedOffset(y));
 }
 pub export fn Ancilla_AddHitStars(a: u8, limit: u8) callconv(.c) void {
+    // The offsets come in two sets: the hammer's four directions while it's
+    // in hand, the shovel's two in its position mode. With neither, the SNES
+    // used whatever was in Y, the ancilla type 22, and read its offsets out of
+    // the code after the tables: 752 pixels down and 416 across, so the stars
+    // were always off screen. Skip the stars nobody ever saw.
+    if (vars.link_item_in_hand.* == 0 and vars.link_position_mode.* == 0) return;
     const k = alloc(a, limit) orelse return;
     vars.ancilla_item_to_link[k] = 0;
     vars.ancilla_aux_timer[k] = 2;
     vars.ancilla_arr3[k] = 1;
     vars.ancilla_y_vel[k] = 0;
     vars.ancilla_x_vel[k] = 0;
-    const j: usize = if (vars.link_item_in_hand.* != 0) @as(usize, vars.link_direction_facing.* >> 1) + 2 else if (vars.link_position_mode.* != 0) @intFromBool(vars.link_direction_facing.* != 4) else a;
+    const j: usize = if (vars.link_item_in_hand.* != 0) @as(usize, vars.link_direction_facing.* >> 1) + 2 else @intFromBool(vars.link_direction_facing.* != 4);
     vars.ancilla_step[k] = @intCast(j);
     const t = vars.link_x_coord.* +% signedOffset(tables.kShovelHitStars_X2[j]);
     vars.ancilla_A[k] = @truncate(t);
@@ -4119,7 +4137,9 @@ pub export fn AncillaAdd_SpinAttackInitSpark(a: u8, x: u8, limit: u8) callconv(.
     for (0..5) |i| {
         if (vars.ancilla_type[i] == 0x31) vars.ancilla_type[i] = 0;
     }
-    // The caller reserves a slot before starting this animation.
+    // No free slot happens, with every ancilla busy; the spin goes without
+    // its opening spark. The Byrna sparks above still go, as in the C.
+    if (slot < 0) return;
     const k: usize = @intCast(slot);
     vars.ancilla_item_to_link[k] = 0;
     vars.ancilla_step[k] = x;
@@ -5300,8 +5320,12 @@ pub export fn Ancilla2B_SpinAttackSparkleB(k: c_int) callconv(.c) void { // 88d8
             if (vars.ancilla_arr1[i] == 3)
                 swordbeam_var1().* = (swordbeam_var1().* +% 9) & 0x3f;
         }
+        // Two values of t have no picture: 3 is the spark's blink-off beat,
+        // and 255 is what Transmute leaves behind until a submodule-0 frame
+        // rolls it over to 0. Start the spin as a transition kicks in and
+        // the draw arrives first; the SNES drew a garbage tile, we skip it.
         const t = vars.ancilla_arr1[i];
-        if (t != 3) {
+        if (t < tables.kSpinSpark_Char2.len) {
             const pt = Sparkle_PrepOamFromRadial(Ancilla_GetRadialProjection(swordbeam_var1().*, swordbeam_var2().*));
             Ancilla_SetOam(oam, pt.x, pt.y, tables.kSpinSpark_Char2[t], 4 | @as(u8, @truncate(vars.oam_priority_value.* >> 8)), 0);
         }

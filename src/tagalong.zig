@@ -52,7 +52,7 @@ extern fn Sprite_SetX(k: c_int, x: u16) void;
 extern fn Sprite_SetY(k: c_int, y: u16) void;
 extern fn Sprite_SpawnDynamically(k: c_int, what: u8, info: *SpriteSpawnInfo) c_int;
 extern fn SpritePrep_LoadProperties(k: c_int) void;
-extern fn OldMan_RevertToSprite(k: c_int) void;
+extern fn OldMan_RevertToSprite(k: c_int) bool;
 extern fn Main_ShowTextMessage() void;
 
 /// sprite.h
@@ -792,7 +792,11 @@ pub export fn Follower_HandleTrigger() callconv(.c) void { // 89a59e
                 return;
             }
             if (info.msg == 0x9d) {
-                OldMan_RevertToSprite(st);
+                // No free sprite slot: undo the trigger and try again next frame.
+                if (!OldMan_RevertToSprite(st)) {
+                    tagalong_event_flags.* &= ~@as(u8, @truncate(info.bit));
+                    return;
+                }
             } else if (info.msg == 0x28) {
                 follower_indicator.* = 0;
             }
