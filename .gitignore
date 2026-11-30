@@ -40,4 +40,6 @@ zig-out/
 
 # Local snapshot, not part of the project
 /backup.zip
-temp.txt
+
+# My scratch file for random notes to myself. Not for publishing.
+/temp.txt

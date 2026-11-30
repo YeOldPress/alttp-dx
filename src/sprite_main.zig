@@ -286,6 +286,7 @@ const kHudItem_Flute: u8 = 13;
 fn spawnCauldron(k: c_int, subtype: u8, dx: i16, dy: i16) void {
     var info: SpriteSpawnInfo = undefined;
     const j = a.Sprite_SpawnDynamically(k, 0xe9, &info);
+    if (j < 0) return;
     const ju = ix(j);
     v.sprite_subtype2[ju] = subtype;
     a.Sprite_SetX(j, info.r0_x +% @as(u16, @bitCast(dx)));
@@ -1676,6 +1677,7 @@ pub export fn SpriteDraw_LightFountain(k: c_int) callconv(.c) void { // 858a94
 pub export fn MasterSword_SpawnLightWell(k: c_int) callconv(.c) void { // 858ab6
     var info: SpriteSpawnInfo = undefined;
     const j = a.Sprite_SpawnDynamically(k, 0x62, &info);
+    if (j < 0) return;
     a.Sprite_SetSpawnedCoordinates(j, &info);
     const n = ix_p1(j);
     v.sprite_subtype2[n] = 4;
@@ -1686,6 +1688,7 @@ pub export fn MasterSword_SpawnLightWell(k: c_int) callconv(.c) void { // 858ab6
 pub export fn MasterSword_SpawnLightFountain(k: c_int) callconv(.c) void { // 858ad0
     var info: SpriteSpawnInfo = undefined;
     const j = a.Sprite_SpawnDynamically(k, 0x62, &info);
+    if (j < 0) return;
     a.Sprite_SetSpawnedCoordinates(j, &info);
     const n = ix_p1(j);
     v.sprite_subtype2[n] = 1;
@@ -6406,6 +6409,7 @@ pub export fn Firesnake_SpawnFireball(j: c_int) callconv(.c) void {
     if ((j ^ @as(c_int, v.frame_counter.*)) & 7 != 0)
         return;
     const k = a.GarnishAlloc();
+    if (k < 0) return;
     const ku = ix(k);
     v.garnish_type[ku] = 1;
     v.garnish_active.* = 1;
@@ -6595,6 +6599,7 @@ pub export fn SpriteDraw_ShopItem(k: c_int) callconv(.c) void {
 pub export fn ShopKeeper_SpawnShopItem(k: c_int, pos: c_int, what: c_int) callconv(.c) void {
     var info: SpriteSpawnInfo = undefined;
     const j = a.Sprite_SpawnDynamicallyEx(k, 0xbb, &info, 12);
+    if (j < 0) return;
     const ju = ix(j);
     v.sprite_subtype2[ju] = @truncate(@as(u32, @bitCast(what)));
     v.sprite_ignore_projectile[ju] = v.sprite_subtype2[ju];
@@ -7678,10 +7683,13 @@ pub export fn Sprite_B7_BlindMaiden(k: c_int) callconv(.c) void {
     }
 }
 
-pub export fn OldMan_RevertToSprite(k: c_int) callconv(.c) void {
+/// False when no sprite slot was free; the old man stays a follower and the
+/// caller tries again next frame.
+pub export fn OldMan_RevertToSprite(k: c_int) callconv(.c) bool {
     const i = ix(k);
     var info: a.SpriteSpawnInfo = undefined;
     const j = a.Sprite_SpawnDynamically(k, 0xAD, &info);
+    if (j < 0) return false;
     const ju = ix(j);
     v.sprite_D[ju] = v.tagalong_layerbits[i] & 3;
     v.sprite_head_dir[ju] = v.sprite_D[ju];
@@ -7693,6 +7701,7 @@ pub export fn OldMan_RevertToSprite(k: c_int) callconv(.c) void {
     a.OldMan_EnableCutscene();
     v.follower_indicator.* = 0;
     v.link_speed_setting.* = 0;
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -8243,6 +8252,7 @@ pub export fn LumberjackTree_SpawnLeaves(k: c_int) callconv(.c) c_int {
     const i = ix(k);
     var info: SpriteSpawnInfo = undefined;
     const j = a.Sprite_SpawnDynamically(k, 0x3B, &info);
+    if (j < 0) return j;
     const ju = ix(j);
     v.sprite_graphics[ju] = 2;
     v.sprite_z_vel[ju] = v.sprite_z_vel[i];
@@ -10871,6 +10881,7 @@ pub export fn MagicShopAssistant_SpawnPowder(k: c_int) callconv(.c) void {
     if (v.save_dung_info[0x109] & 0x80 != 0) {
         var info: SpriteSpawnInfo = undefined;
         const j = a.Sprite_SpawnDynamically(k, 0xe9, &info);
+        if (j < 0) return;
         const ju = ix(j);
         v.sprite_subtype2[ju] = 1;
         a.Sprite_SetX(j, info.r0_x -% 16);
@@ -10880,8 +10891,7 @@ pub export fn MagicShopAssistant_SpawnPowder(k: c_int) callconv(.c) void {
     }
 }
 
-/// The three cauldron spawns differ only in subtype and offset. The C indexes
-/// the spawned slot without checking for failure; kept as-is.
+/// The three cauldron spawns differ only in subtype and offset.
 
 pub export fn MagicShopAssistant_SpawnGreenCauldron(k: c_int) callconv(.c) void {
     spawnCauldron(k, 2, -40, -72);
@@ -12452,10 +12462,11 @@ pub export fn PullSwitch_HandleDownPulling(k: c_int) callconv(.c) void {
 pub export fn Priest_SpawnMantle(k: c_int) callconv(.c) void {
     v.sprite_state[15] +%= 1;
     var info: SpriteSpawnInfo = undefined;
-    // The C never checks the spawn for failure here and indexes with the result
-    // regardless; slot 15 was just freed above so it always succeeds.
+    // Slot 15 is held busy above so the mantle lands in a lower one, and let
+    // go again here. Only give up on a failed spawn once it's been let go.
     const j = a.Sprite_SpawnDynamically(k, 0x73, &info);
     v.sprite_state[15] = 0;
+    if (j < 0) return;
     const ju = ix(j);
     v.sprite_flags2[ju] = v.sprite_flags2[ju] & 0xf0 | 0x3;
     v.sprite_x_lo[ju] = 0xf0;
@@ -13674,15 +13685,13 @@ pub export fn Sprite_LumberjackTree(k: c_int) callconv(.c) void {
                 v.sound_effect_2.* = 0x1b;
                 v.sprite_x_vel[i] = cm.byte(-4);
                 v.sprite_y_vel[i] = cm.byte(-4);
-                var j = ix(a.LumberjackTree_SpawnLeaves(k));
-                v.sprite_x_vel[j] = 5;
-                v.sprite_y_vel[j] = 5;
-                j = ix(a.LumberjackTree_SpawnLeaves(k));
-                v.sprite_x_vel[j] = 5;
-                v.sprite_y_vel[j] = cm.byte(-4);
-                j = ix(a.LumberjackTree_SpawnLeaves(k));
-                v.sprite_x_vel[j] = cm.byte(-4);
-                v.sprite_y_vel[j] = 4;
+                const leaf_vels = [_][2]i8{ .{ 5, 5 }, .{ 5, -4 }, .{ -4, 4 } };
+                for (leaf_vels) |vel| {
+                    const j = a.LumberjackTree_SpawnLeaves(k);
+                    if (j < 0) break; // no slot for this leaf means none for the rest
+                    v.sprite_x_vel[ix(j)] = @bitCast(vel[0]);
+                    v.sprite_y_vel[ix(j)] = @bitCast(vel[1]);
+                }
             }
         },
         2 => { // dancing leaves
@@ -14838,7 +14847,9 @@ pub export fn Sprite_HappinessPond(k: c_int) callconv(.c) void {
         5 => {
             if (v.sprite_delay_main[i] == 0) {
                 var info: SpriteSpawnInfo = undefined;
+                // No free slot leaves the state alone, so it tries again next frame.
                 const j = a.Sprite_SpawnDynamically(k, 0x72, &info);
+                if (j < 0) return;
                 const ju = ix(j);
                 a.Sprite_SetX(j, info.r0_x);
                 a.Sprite_SetY(j, info.r2_y -% 80);
@@ -15062,7 +15073,10 @@ pub export fn Sprite_MagicBat_SpawnLightning(k: c_int) callconv(.c) void {
 pub export fn Fireball_SpawnTrailGarnish(k: c_int) callconv(.c) void {
     if ((k ^ @as(c_int, v.frame_counter.*)) & 3 != 0)
         return;
-    const j = ix(a.GarnishAlloc());
+    // All 30 garnish slots can be busy; the trail just skips a puff.
+    const jg = a.GarnishAlloc();
+    if (jg < 0) return;
+    const j = ix(jg);
     v.garnish_type[j] = 8;
     v.garnish_active.* = 8;
     v.garnish_countdown[j] = 11;

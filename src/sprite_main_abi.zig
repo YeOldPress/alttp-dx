@@ -1976,7 +1976,7 @@ pub extern fn Kiki_OfferInitialService(arg0: c_int) callconv(.c) void;
 pub extern fn Kiki_OfferEntranceService(arg0: c_int) callconv(.c) void;
 pub extern fn Kiki_Draw(arg0: c_int) callconv(.c) bool;
 pub extern fn Sprite_B7_BlindMaiden(arg0: c_int) callconv(.c) void;
-pub extern fn OldMan_RevertToSprite(arg0: c_int) callconv(.c) void;
+pub extern fn OldMan_RevertToSprite(arg0: c_int) callconv(.c) bool;
 pub extern fn OldMan_EnableCutscene() callconv(.c) void;
 pub extern fn Sprite_AD_OldMan(arg0: c_int) callconv(.c) void;
 pub extern fn Sprite_B8_DialogueTester(arg0: c_int) callconv(.c) void;

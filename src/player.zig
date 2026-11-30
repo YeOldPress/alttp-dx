@@ -2492,6 +2492,12 @@ pub export fn Link_HandleYItem() callconv(.c) void {
         const btn_index = hud.GetCurrentItemButtonIndex();
         if (btn_index != 0) {
             const cur_item_ptr = hud.GetCurrentItemButtonPtr(btn_index);
+            // X, L and R live in RAM outside the save file, so they carry
+            // over from the last file played, or an old save state, and can
+            // hold something this file doesn't have. Forget it, and the
+            // button acts like nothing's on it.
+            if (!hud.Hud_DoWeHaveThisItem(cur_item_ptr.*))
+                cur_item_ptr.* = 0;
             if (cur_item_ptr.* != 0) {
                 if (cur_item_ptr.* >= kHudItem_Bottle1)
                     vars.link_item_bottle_index.* = cur_item_ptr.* - kHudItem_Bottle1 + 1;
@@ -4377,6 +4383,16 @@ pub export fn Link_PerformGrab() callconv(.c) void {
     vars.link_var30d.* = 0;
 }
 
+/// The next of the seven grab steps, wrapping back to 1. link_var30d is
+/// everyone's step counter - the bug net counts it to 10, the shovel and the
+/// tree pull their own ways - so a pull can start on another action's
+/// leftover. The C only wrapped at exactly 7, and counted anything past it on
+/// through the bytes after the tables.
+fn nextGrabStep() u8 {
+    const next = vars.link_var30d.* +% 1;
+    return if (next >= tables.kGrabWall_AnimSteps.len) 1 else next;
+}
+
 pub export fn Link_APress_PullObject() callconv(.c) void {
     vars.link_direction.* &= ~@as(u8, 0xf);
 
@@ -4388,7 +4404,7 @@ pub export fn Link_APress_PullObject() callconv(.c) void {
     } else {
         vars.some_animation_timer.* -%= 1;
         if (sign8(vars.some_animation_timer.*)) {
-            vars.link_var30d.* = if (vars.link_var30d.* +% 1 == 7) 1 else vars.link_var30d.* +% 1;
+            vars.link_var30d.* = nextGrabStep();
             do_set = true;
         }
     }
@@ -4432,7 +4448,7 @@ pub export fn Link_APress_StatueDrag() callconv(.c) void {
         if (!sign8(vars.some_animation_timer.*)) {
             skip_set = true;
         } else {
-            vars.link_var30d.* = if (vars.link_var30d.* +% 1 == 7) 1 else vars.link_var30d.* +% 1;
+            vars.link_var30d.* = nextGrabStep();
         }
     }
     if (!skip_set) {
@@ -8061,6 +8077,27 @@ test "the wall grab survives its last animation step" {
     vars.link_var30d.* = 0;
     vars.bitmask_of_dragstate.* = 0;
     vars.link_state_bits.* = 0;
+}
+
+test "a pull that starts on another action's leftover step wraps" {
+    // The bug net leaves link_var30d as high as 9. Pulling on from there used to
+    // count to 10 and index past the seven-entry grab tables.
+    vars.link_direction_facing.* = 0;
+    vars.joypad1H_last.* = tables.kGrabWallDirs[0];
+    vars.joypad1L_last.* = kJoypadL_A;
+    vars.some_animation_timer.* = 0;
+    vars.link_var30d.* = 9;
+
+    Link_APress_PullObject();
+
+    try std.testing.expectEqual(@as(u8, 1), vars.link_var30d.*);
+    try std.testing.expectEqual(tables.kGrabWall_AnimSteps[1], vars.some_animation_timer_steps.*);
+
+    vars.joypad1H_last.* = 0;
+    vars.joypad1L_last.* = 0;
+    vars.some_animation_timer.* = 0;
+    vars.some_animation_timer_steps.* = 0;
+    vars.link_var30d.* = 0;
 }
 
 test "Link_ResetProperties_C clears item and button state" {

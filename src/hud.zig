@@ -437,7 +437,7 @@ pub export fn Hud_ChooseNextMode() callconv(.c) void { // 8dde6e
     }
 }
 
-fn Hud_DoWeHaveThisItem(item: u8) bool { // 8ddeb0
+pub fn Hud_DoWeHaveThisItem(item: u8) bool { // 8ddeb0
     if (item == 0)
         return true; // for the x item, 0 is valid
 
