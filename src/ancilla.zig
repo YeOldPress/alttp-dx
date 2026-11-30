@@ -2589,8 +2589,20 @@ pub export fn Sprite_CreateDeflectedArrow(k: c_int) callconv(.c) void {
     vars.sprite_x_vel[j] = vars.ancilla_x_vel[i];
     vars.sprite_y_vel[j] = vars.ancilla_y_vel[i];
     vars.sprite_floor[j] = vars.link_is_on_lower_level.*;
+    // Sprite_SpawnDynamically takes a parent *sprite* and hands the child its
+    // sprite_D. `k` is an ancilla slot, so the new arrow got the direction of
+    // whatever sprite sat in sprite slot `k`, which can be anything at all.
+    // EnemyArrow_Draw runs before the ricochet code sets a spinning direction,
+    // and with a stranger's direction above 3 it read past its tables. Point
+    // the bounced arrow the way Link's arrow was flying instead.
+    vars.sprite_D[j] = kDeflectedArrow_Dir[vars.ancilla_dir[i] & 3];
     sprite.Sprite_PlaceWeaponTink(slot);
 }
+
+/// Link's arrows fly 0 up, 1 down, 2 left, 3 right (kShootBow_Xvel/Yvel);
+/// an enemy arrow's sprite_D is 0 right, 1 left, 2 down, 3 up
+/// (kJavelinProjectile_Xvel/Yvel, kEnemyArrow_Draw_X/Y).
+const kDeflectedArrow_Dir = [4]u8{ 3, 2, 1, 0 };
 
 pub export fn Ancilla16_HitStars(k: c_int) callconv(.c) void {
     const i: usize = @intCast(k);

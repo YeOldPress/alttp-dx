@@ -22907,3 +22907,33 @@ test "the debirando pit drags the player back one pixel, not 255 forward" {
     link_x +%= fwd;
     try testing.expectEqual(@as(u16, 101), link_x);
 }
+
+test "a deflected arrow flies Link's way, not the way of the sprite in its ancilla's slot" {
+    // Sprite_CreateDeflectedArrow spawns the bounced arrow with an ancilla
+    // index as its parent, and spawning copies the parent sprite's sprite_D.
+    // The arrow's first frame draws with that direction before the ricochet
+    // code sets its own, and EnemyArrow_Draw only has rows for 0-3.
+    const dirs = [4]u8{ 3, 2, 1, 0 }; // Link's up, down, left, right
+    for (0..4) |link_dir| {
+        @memset(v.g_ram[0..0x20000], 0);
+        v.player_is_indoors.* = 1;
+        v.oam_cur_ptr.* = 0x800;
+        v.oam_ext_cur_ptr.* = 0xa20;
+        const k = 3;
+        v.sprite_type[k] = 0x8c; // a stranger in sprite slot 3, facing 0xf7
+        v.sprite_state[k] = 9;
+        v.sprite_D[k] = 0xf7;
+        v.ancilla_type[k] = 9; // Link's arrow, in ancilla slot 3
+        v.ancilla_dir[k] = @as(u8, @intCast(link_dir)) | 4;
+        a.Sprite_CreateDeflectedArrow(k);
+
+        const j: usize = for (0..16) |n| {
+            if (n != k and v.sprite_type[n] == 0x1b) break n;
+        } else return error.NoArrow;
+        try testing.expectEqual(@as(u8, 6), v.sprite_state[j]);
+        try testing.expectEqual(dirs[link_dir], v.sprite_D[j]);
+        try testing.expectEqual(@as(u8, 0xf7), v.sprite_D[k]); // the stranger keeps its own
+        a.Sprite_ExecuteSingle(@intCast(j)); // used to panic in EnemyArrow_Draw
+    }
+    @memset(v.g_ram[0..0x20000], 0);
+}
