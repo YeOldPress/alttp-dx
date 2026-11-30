@@ -2461,6 +2461,12 @@ pub export fn Link_HandleYItem() callconv(.c) void {
         const btn_index = hud.GetCurrentItemButtonIndex();
         if (btn_index != 0) {
             const cur_item_ptr = hud.GetCurrentItemButtonPtr(btn_index);
+            // X, L and R live in RAM outside the save file, so they carry
+            // over from the last file played, or an old save state, and can
+            // hold something this file doesn't have. Forget it, and the
+            // button acts like nothing's on it.
+            if (!hud.Hud_DoWeHaveThisItem(cur_item_ptr.*))
+                cur_item_ptr.* = 0;
             if (cur_item_ptr.* != 0) {
                 if (cur_item_ptr.* >= kHudItem_Bottle1)
                     vars.link_item_bottle_index.* = cur_item_ptr.* - kHudItem_Bottle1 + 1;
