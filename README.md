@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo.png" alt="The ALTTP-DX emblem: a gold Triforce over The Legend of Zelda: A Link to the Past DX, inside a ring of gold" width="260">
+  <img src="docs/logo.png" alt="The ALTTP-DX emblem: DX in large gold capitals under ALTTP, with Native Port beneath, on a starry navy disc inside a ring of gold" width="260">
 </p>
 
 <h1 align="center">ALTTP-DX</h1>
