@@ -349,22 +349,30 @@ fn columnIsPlain(ppu: *const Ppu, wx: i32) bool {
     while (row < rows) : (row += 1) {
         if (ppu_mod.bgTilemapWord(ppu, 1, tx, top +% row * 8) != first) return false;
     }
-    return tileIsOneColor(ppu, 1, first & 0x3ff);
+    return tileIsOneColor(ppu, 1, first);
 }
 
-/// Whether every pixel of a 4-bits-a-pixel tile is the same color.
-fn tileIsOneColor(ppu: *const Ppu, layer: usize, tile: usize) bool {
-    const base: usize = ppu.bgLayer[layer].tileAdr + tile * 16;
-    // Each pair of bitplanes is one word a row, its planes in the low and
-    // high bytes: one color means every plane is all set or all clear.
+/// Whether every pixel of a 4-bits-a-pixel tile, `word` a tilemap entry for
+/// it, shows the same color. By what's in its palette, not just its pixels'
+/// numbers: Link's house's floor past its walls is one brown, specked here
+/// and there with a second entry that's the same brown. A see-through pixel
+/// is never the same as a solid one.
+fn tileIsOneColor(ppu: *const Ppu, layer: usize, word: u16) bool {
+    const base: usize = ppu.bgLayer[layer].tileAdr + @as(usize, word & 0x3ff) * 16;
+    const pal: usize = @as(usize, (word >> 10) & 7) * 16;
+    var first: ?u32 = null;
     for (0..8) |r| {
-        for ([_]usize{ r, r + 8 }) |at| {
-            const w = ppu.vram[(base + at) & 0x7fff];
-            const first = ppu.vram[(base + (at & 8)) & 0x7fff];
-            if (w != first) return false;
-            for ([_]u16{ w & 0xff, w >> 8 }) |plane| {
-                if (plane != 0 and plane != 0xff) return false;
-            }
+        // Each pair of bitplanes is one word a row, its planes in the low
+        // and high bytes.
+        const lo = ppu.vram[(base + r) & 0x7fff];
+        const hi = ppu.vram[(base + r + 8) & 0x7fff];
+        for (0..8) |c| {
+            const bit: u4 = @intCast(7 - c);
+            const index = (lo >> bit & 1) | (lo >> (bit + 8) & 1) << 1 | (hi >> bit & 1) << 2 | (hi >> (bit + 8) & 1) << 3;
+            const color: u32 = if (index == 0) 0x10000 else ppu.cgram[pal + index] & 0x7fff;
+            if (first) |f| {
+                if (color != f) return false;
+            } else first = color;
         }
     }
     return true;

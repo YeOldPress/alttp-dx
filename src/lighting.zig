@@ -466,7 +466,11 @@ pub fn endFrame(ppu: *Ppu, pixels: [*]u8, pitch: usize, height: usize) void {
         else => gatherLights(ppu, &lights),
     };
     const n = keepBrightest(lights[0..gathered], kMaxGpuLights);
-    const dark: [3]u8 = if (g_mode == .dark) darkness(ppu) else .{ 0, 0, 0 };
+    const dark: [3]u8 = switch (g_mode) {
+        .dark => darkness(ppu),
+        .storm => kStormNight,
+        else => .{ 0, 0, 0 },
+    };
     const amb: f32 = switch (g_mode) {
         .mood => g_mood_ambient,
         .storm => kStormAmbient,
@@ -787,22 +791,45 @@ fn fallingWaterAt(frame: Frame, x: i32, y: i32) bool {
 
 /// How much of the night's light the storm leaves, for the lantern's pool to
 /// stand out of.
-pub const kStormAmbient: f32 = 0.85;
+pub const kStormAmbient: f32 = 0.8;
 
-/// Outdoors in the storm: just Link's lantern, if he's got it, a warm pool
-/// that lifts the night around him.
+/// What the storm takes off the night's colors first, out of 255: more of
+/// the reds and greens than the blues, so what the lantern doesn't reach
+/// goes a little cold, and its own light comes back warm against it.
+const kStormNight = [3]u8{ 14, 10, 2 };
+
+/// An oil flame's color: warmer than a torch on a wall reads in a lit
+/// room, by itself out in the dark.
+const kOilFlame = [3]f32{ 1.0, 0.8, 0.55 };
+
+/// Outdoors in the storm: just Link's lantern, if he's got it. Held out in
+/// front of him a little, as the dark rooms' cone is, and lit the way a
+/// flame lights the night: bright close by and falling away fast, with a
+/// long faint reach past that (two pools, one inside the other, near
+/// enough the way light thins with distance), and a soft halo in the wet
+/// air round the flame itself.
 fn stormLights(ppu: *const Ppu, out: []Light) usize {
-    if (vars.link_item_torch.* == 0 or out.len == 0) return 0;
+    if (vars.link_item_torch.* == 0 or out.len < 2) return 0;
     const f = flame(g_tick, 0, kLanternBurn);
+    const dir = vars.link_direction_facing.* >> 1;
+    const ahead = [4][2]f32{ .{ 0, -5 }, .{ 0, 6 }, .{ -7, 0 }, .{ 7, 0 } };
+    const x = @as(f32, @floatFromInt(ppu.extraLeftRight)) + @as(f32, @floatFromInt(@as(i32, vars.link_x_coord.*) - @as(i32, vars.BG2HOFS_copy2.*) + 8)) + ahead[dir & 3][0] + f.dx;
+    const y = @as(f32, @floatFromInt(@as(i32, vars.link_y_coord.*) - @as(i32, vars.BG2VOFS_copy2.*) + 12)) + ahead[dir & 3][1] + f.dy;
     out[0] = .{
-        .x = @as(f32, @floatFromInt(ppu.extraLeftRight)) + @as(f32, @floatFromInt(@as(i32, vars.link_x_coord.*) - @as(i32, vars.BG2HOFS_copy2.*) + 8)) + f.dx,
-        .y = @as(f32, @floatFromInt(@as(i32, vars.link_y_coord.*) - @as(i32, vars.BG2VOFS_copy2.*) + 12)) + f.dy,
-        .radius = 84 * f.reach,
-        .color = flameColor(kLantern, 2.5, f.level),
-        .glow_radius = 13 * f.reach,
-        .glow = 0.4 * f.level,
+        .x = x,
+        .y = y,
+        .radius = 52 * f.reach,
+        .color = flameColor(kOilFlame, 1.9, f.level),
+        .glow_radius = 22 * f.reach,
+        .glow = 0.3 * f.level,
     };
-    return 1;
+    out[1] = .{
+        .x = x,
+        .y = y,
+        .radius = 120 * f.reach,
+        .color = flameColor(kOilFlame, 0.75, f.level),
+    };
+    return 2;
 }
 
 /// The lightning's flash on the CPU: the scene (not the HUD) washed toward
@@ -844,6 +871,36 @@ pub fn solidness(attr: u8) u8 {
     };
 }
 
+/// Whether the overworld's tiles are the picture's this frame, to read
+/// what's solid from: out in the world, not on the way from one area to the
+/// next (the game loads the next one's tiles while the last is still on
+/// the screen), nor coming or going through a door.
+fn outdoorTilesShown() bool {
+    var module = vars.main_module_index.*;
+    var sub = vars.submodule_index.*;
+    if (module == 14) {
+        module = vars.saved_module_for_menu.*;
+        sub = 0;
+    }
+    return (module == 9 or module == 11) and sub == 0;
+}
+
+/// How solid the overworld tile at (tx, ty), in 8 pixel steps in the world,
+/// is to light: as a room's walls are (solidness), and bushes and rocks
+/// half, low as they are. Nothing past the area's edges, where the tiles
+/// come round from its far side.
+fn outdoorSolidness(tx: i32, ty: i32) u8 {
+    const b = vars.ow_scroll_vars0.*;
+    const wx = tx * 8;
+    const wy = ty * 8;
+    if (wx < b.xstart or wx >= @as(i32, b.xend) + 256 or wy < b.ystart or wy >= @as(i32, b.yend) + 224) return 0;
+    const attr = overworldAttr(wx, wy);
+    return switch (attr) {
+        0x50...0x57 => 128,
+        else => solidness(attr),
+    };
+}
+
 /// Lights a frame left for the GPU on the CPU after all, when the GPU
 /// turns out not to be able to: the mask's still as the PPU left it.
 pub fn relightFrame(pixels: [*]u8, pitch: usize, f: *const GpuFrame) void {
@@ -866,16 +923,31 @@ pub fn takeGpuFrame(pixels: [*]u8, pitch: usize) ?*const GpuFrame {
     if (f.lava or f.lava_hd) findLavaHeat(pixels, pitch, f);
     g_nbeam_spots = 0;
     g_beam_seen = 0;
+    // Out in the world with a light about (the lantern in the rain), its
+    // shadows are the area's own tiles', a row of them at a time.
+    const outdoor_solid = !f.indoors and f.n != 0 and outdoorTilesShown();
+    const ow_x0 = (f.cam_x - f.left) >> 3;
+    var ow_row: [kMaxWidth / 8 + 2]u8 = undefined;
+    var ow_ty: i32 = std.math.minInt(i32);
     for (0..f.height) |y| {
         const row: [*]align(1) u32 = @ptrCast(pixels + y * pitch);
         const out = g_gpu_mask[y * f.width ..][0..f.width];
         const ty: usize = @intCast(@mod(@as(i32, @intCast(y)) + f.cam_y, 512) >> 3);
         const attrs = vars.dung_bg2_attr_table[ty * 64 ..][0..64];
+        if (outdoor_solid and (@as(i32, @intCast(y)) + f.cam_y) >> 3 != ow_ty) {
+            ow_ty = (@as(i32, @intCast(y)) + f.cam_y) >> 3;
+            for (&ow_row, 0..) |*a, c| a.* = outdoorSolidness(ow_x0 + @as(i32, @intCast(c)), ow_ty);
+        }
         for (out, 0..) |*o, x| {
             const m = row[x] >> 24;
             row[x] &= 0xffffff;
             const tx: usize = @intCast(@mod(@as(i32, @intCast(x)) - f.left + f.cam_x, 512) >> 3);
-            const solid: u32 = if (f.indoors) solidness(attrs[tx]) else 0;
+            const solid: u32 = if (f.indoors)
+                solidness(attrs[tx])
+            else if (outdoor_solid)
+                ow_row[@intCast(((@as(i32, @intCast(x)) - f.left + f.cam_x) >> 3) - ow_x0)]
+            else
+                0;
             var water: u32 = if (f.water) waterAt(f, x, y, row[x], m != 0) else 0;
             if (f.lava_hd and water == 0 and m != 0 and layerAt(y * kMaxWidth + x) != 4 and
                 looksLikeLava(row[x]) and lavaAt(f, x, y)) water = kLavaMark;
@@ -935,6 +1007,10 @@ var g_water_by_tiles = false;
 /// Out in the world on the way from one screen to the next, the tiles out
 /// of step with the picture (see scanWater).
 var g_ow_scrolling = false;
+/// The overworld water map last read from the tiles out of a transition,
+/// at the (g_water_x0, g_water_y0) it was read at: kept through the first
+/// steps of one (see scanWater).
+var g_ow_kept: ?[2]i32 = null;
 
 /// The desert's heat shimmering over the picture this frame
 /// (light_apply.frag), in place of anything drifting in its air.
@@ -1557,13 +1633,23 @@ fn scanWater(left: i32) bool {
     // next one's, from its number and size, are where its tiles can be read.
     // The rest of the screen is the last area, found by its colors.
     const new_area: ?[3]i32 = if (ow_scrolling and sub >= 4) areaBounds(@truncate(vars.overworld_screen_index.*)) else null;
-    for (0..kWaterRows) |r| for (0..kWaterCols) |col| {
+    // Before that, the screen not yet moving, the tiles the game reads are
+    // already the next area's while the picture's still the last one's:
+    // what they say there is somewhere else's water. The map read just
+    // before is still right where the screen is; without one (no frame
+    // drawn just before), it's all the last area, found by its colors.
+    const loading = ow_scrolling and sub < 4;
+    const keep = loading and if (g_ow_kept) |k| k[0] == g_water_x0 and k[1] == g_water_y0 else false;
+    if (!indoors and !ow_scrolling) g_ow_kept = .{ g_water_x0, g_water_y0 } else if (!keep) g_ow_kept = null;
+    if (!keep) for (0..kWaterRows) |r| for (0..kWaterCols) |col| {
         const wx = (g_water_x0 + @as(i32, @intCast(col))) * 8;
         const wy = (g_water_y0 + @as(i32, @intCast(r))) * 8;
         const in_room = if (indoors)
             inRoom(room_index, wx, wy)
         else if (new_area) |a|
             wx >= a[0] and wx < a[0] + a[2] and wy >= a[1] and wy < a[1] + a[2]
+        else if (loading)
+            false
         else
             !(wx < b.xstart or wx >= @as(i32, b.xend) + 256 or wy < b.ystart or wy >= @as(i32, b.yend) + 224);
         // On the way to the next room, the one being left as its tiles
@@ -1588,7 +1674,7 @@ fn scanWater(left: i32) bool {
     // water, between the face's own tiles on either side: it's the falls,
     // drawn as falling water, not a lake to redraw.
     for (0..kWaterRows) |r| for (0..kWaterCols) |col| {
-        if (!indoors and attrs[r][col] == 0x09 and fallsBeside(&attrs[r], col)) g_water[r][col] = 0;
+        if (!keep and !indoors and attrs[r][col] == 0x09 and fallsBeside(&attrs[r], col)) g_water[r][col] = 0;
         any = any or g_water[r][col] != 0;
     };
     // Swamp Palace's kind of water, on BG1 blended in over the floor: where
