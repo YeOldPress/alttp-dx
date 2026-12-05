@@ -312,6 +312,21 @@ pub fn freeAmmo() bool {
     return rules().magic == .free;
 }
 
+/// Whether magic is never used up: the Cape and Byrna don't drain the
+/// meter, and work with it empty.
+pub fn freeMagic() bool {
+    return rules().magic == .free;
+}
+
+/// The Cape and Byrna take one bit of magic every so many frames, `frames`
+/// in the original. Half magic waits twice as long between them.
+pub fn drainFrames(frames: u8) u8 {
+    return switch (rules().magic) {
+        .half => @intCast(@min(255, @as(u16, frames) * 2)),
+        else => frames,
+    };
+}
+
 /// Whether game over offers to start the room again.
 pub fn retryRoom() bool {
     return rules().death == .retry_room;
@@ -397,6 +412,19 @@ test "looking through easier settings in the menu doesn't mark the file" {
     store(.normal);
     try testing.expect(!stored().assisted);
     try testing.expect(!blocksAchievements());
+}
+
+test "the Cape and Byrna drain at half the rate on half magic, and not at all on free" {
+    @memset(vars.g_ram[0..0x20000], 0);
+    try testing.expectEqual(@as(u8, 8), drainFrames(8));
+    try testing.expect(!freeMagic());
+    setRules(.{ .magic = .half });
+    try testing.expectEqual(@as(u8, 16), drainFrames(8));
+    try testing.expectEqual(@as(u8, 48), drainFrames(24));
+    try testing.expectEqual(@as(u8, 255), drainFrames(200));
+    try testing.expect(!freeMagic());
+    setRules(.{ .magic = .free });
+    try testing.expect(freeMagic());
 }
 
 test "more hearts only when low, and no extra luck used" {

@@ -5558,20 +5558,24 @@ pub export fn Ancilla31_ByrnaSpark(k: c_int) callconv(.c) void { // 88dc70
         vars.ancilla_aux_timer[i] -%= 1;
         if (vars.ancilla_aux_timer[i] == 0) {
             vars.ancilla_aux_timer[i] = 1;
-            var r0 = tables.kCaneSpark_Magic[vars.link_magic_consumption.*];
-            if (vars.link_magic_power.* == 0) {
-                ByrnaSpark_Kill(i);
-                return;
-            }
-            r0 = vars.link_magic_power.* -% r0;
-            if (r0 >= 0x80) {
-                ByrnaSpark_Kill(i);
-                return;
-            }
-            vars.ancilla_G[i] -%= 1;
-            if (sign8(vars.ancilla_G[i])) {
-                vars.ancilla_G[i] = 0x17;
-                vars.link_magic_power.* = r0;
+            // Free magic leaves the meter alone and keeps going on empty.
+            if (!difficulty.freeMagic()) {
+                var r0 = tables.kCaneSpark_Magic[vars.link_magic_consumption.*];
+                if (vars.link_magic_power.* == 0) {
+                    ByrnaSpark_Kill(i);
+                    return;
+                }
+                r0 = vars.link_magic_power.* -% r0;
+                if (r0 >= 0x80) {
+                    ByrnaSpark_Kill(i);
+                    return;
+                }
+                vars.ancilla_G[i] -%= 1;
+                if (sign8(vars.ancilla_G[i])) {
+                    // Every 0x18 frames, or twice that on half magic.
+                    vars.ancilla_G[i] = difficulty.drainFrames(0x18) - 1;
+                    vars.link_magic_power.* = r0;
+                }
             }
             // Y, or the button that swung it, pressed again ends it.
             if (hud.itemButtonPressed()) {

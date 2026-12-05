@@ -3920,7 +3920,7 @@ pub export fn LinkItem_Cape() callconv(.c) void {
         if (vars.is_standing_in_doorway.* != 0 or !CheckYButtonPress())
             return;
         vars.button_mask_b_y.* &= ~@as(u8, 0x40);
-        if (vars.link_magic_power.* == 0) {
+        if (vars.link_magic_power.* == 0 and !difficulty.freeMagic()) {
             _ = misc.Ancilla_Sfx2_Near(60);
             vars.dialogue_message_index.* = 123;
             misc.Main_ShowTextMessage();
@@ -3928,7 +3928,7 @@ pub export fn LinkItem_Cape() callconv(.c) void {
         }
         vars.player_handler_timer.* = 0;
         vars.link_cape_mode.* = 1;
-        vars.cape_decrement_counter.* = rando_fx.capeTimer(&tables.kCapeDepletionTimers, vars.link_magic_consumption.*, false);
+        vars.cape_decrement_counter.* = difficulty.drainFrames(rando_fx.capeTimer(&tables.kCapeDepletionTimers, vars.link_magic_consumption.*, false));
         vars.link_bunny_transform_timer.* = 20;
         AncillaAdd_CapePoof(35, 4);
         _ = misc.Ancilla_Sfx2_Near(20);
@@ -3938,11 +3938,13 @@ pub export fn LinkItem_Cape() callconv(.c) void {
         vars.link_direction.* &= ~@as(u8, 0xf);
         vars.cape_decrement_counter.* -%= 1;
         if (vars.cape_decrement_counter.* == 0) {
-            vars.cape_decrement_counter.* = rando_fx.capeTimer(&tables.kCapeDepletionTimers, vars.link_magic_consumption.*, true);
+            vars.cape_decrement_counter.* = difficulty.drainFrames(rando_fx.capeTimer(&tables.kCapeDepletionTimers, vars.link_magic_consumption.*, true));
             // Avoid magic underflow if an anti-fairy consumes magic.
             const guarded = vars.link_magic_power.* == 0 and
                 (features.enhanced_features0.* & features.kFeatures0_MiscBugFixes) != 0;
-            if (guarded or blk: {
+            if (difficulty.freeMagic()) {
+                // Free magic: the meter is left alone, empty or not.
+            } else if (guarded or blk: {
                 vars.link_magic_power.* -%= 1;
                 break :blk vars.link_magic_power.* == 0;
             }) {
@@ -4000,8 +4002,8 @@ pub export fn Player_CheckHandleCapeStuff() callconv(.c) void {
             vars.cape_decrement_counter.* -%= 1;
             if (vars.cape_decrement_counter.* != 0)
                 return;
-            vars.cape_decrement_counter.* = rando_fx.capeTimer(&tables.kCapeDepletionTimers, vars.link_magic_consumption.*, true);
-            if (vars.link_magic_power.* == 0) return;
+            vars.cape_decrement_counter.* = difficulty.drainFrames(rando_fx.capeTimer(&tables.kCapeDepletionTimers, vars.link_magic_consumption.*, true));
+            if (vars.link_magic_power.* == 0 or difficulty.freeMagic()) return;
             vars.link_magic_power.* -%= 1;
             if (vars.link_magic_power.* != 0) return;
         }
@@ -4211,7 +4213,8 @@ pub export fn LinkCheckMagicCost(x: u8) callconv(.c) bool {
 }
 
 pub export fn Refund_Magic(x: u8) callconv(.c) void {
-    const cost = tables.kLinkItem_MagicCosts[x *% 3 +% vars.link_magic_consumption.*];
+    // Back what LinkCheckMagicCost took, which difficulty may have cut.
+    const cost = difficulty.magicCost(tables.kLinkItem_MagicCosts[x *% 3 +% vars.link_magic_consumption.*]);
 
     var new_magic: c_int = @as(c_int, vars.link_magic_power.*) + cost;
     // Ensure magic can't overflow (for example the cane of somaria bug)
@@ -8004,6 +8007,21 @@ test "Refund_Magic clamps at 128 only when the bugfix flag is set" {
     features.enhanced_features0.* = 0;
     Refund_Magic(4);
     try std.testing.expectEqual(@as(u8, 127 +% cost), vars.link_magic_power.*);
+}
+
+test "Refund_Magic gives back what difficulty charged, not the full cost" {
+    defer difficulty.store(.normal);
+    vars.link_magic_consumption.* = 0;
+    features.enhanced_features0.* = 0;
+
+    for ([_]difficulty.Magic{ .normal, .half, .free }) |magic| {
+        difficulty.store(.{ .magic = magic });
+        vars.link_magic_power.* = 64;
+        try std.testing.expect(LinkCheckMagicCost(4));
+        Refund_Magic(4);
+        // A cast that fizzled leaves the meter where it was: no profit.
+        try std.testing.expectEqual(@as(u8, 64), vars.link_magic_power.*);
+    }
 }
 
 test "the item handlers survive their last animation step" {
