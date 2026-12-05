@@ -18,7 +18,9 @@ For working on ALTTP-DX rather than playing it.
   `CRT=arcade` (or any look) draws that frame through the real CRT shaders,
   with the look's own curve and bezel, in a window that never shows, and
   `SCALE=n` makes it n pixels to a SNES pixel (3 unless said). It needs SDL's
-  GPU renderer. This is how the README's CRT pictures are made.
+  GPU renderer. This is how the README's CRT pictures are made. `CRT_FLAT=1`
+  leaves off the look's curve and bezel, so shots of different looks line up
+  pixel for pixel.
   `ENTRANCE=n` goes in through dungeon entrance n before the script starts
   and prints the room it lands in, as a way into any room. `POKE=addr:value`
   (comma-separated, `0x` for hex) writes bytes of the game's RAM after that,

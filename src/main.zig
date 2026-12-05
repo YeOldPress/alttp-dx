@@ -752,7 +752,14 @@ fn crtShot(pixels: []u32, width: usize, height: usize, name: []const u8, out: [*
     defer c.SDL_DestroyTexture(target);
     _ = c.SDL_SetRenderTarget(r, target);
 
-    const d = crt.defaultsFor(preset);
+    var d = crt.defaultsFor(preset);
+    // CRT_FLAT=1: the look without its curve or bezel, so pictures of
+    // different looks line up pixel for pixel side by side.
+    var flat_buf: [8]u8 = undefined;
+    if (renderOpt("CRT_FLAT", &flat_buf) != null) {
+        d.curvature = 0;
+        d.bezel = false;
+    }
     var src = c.SDL_FRect{ .x = 0, .y = 0, .w = @floatFromInt(width), .h = @floatFromInt(height) };
     const area = c.SDL_FRect{ .x = 0, .y = 0, .w = @floatFromInt(out_w), .h = @floatFromInt(out_h) };
     const frame_scale = crt.scaleFor(out_h, @intCast(height));

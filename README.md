@@ -204,7 +204,7 @@ Palace's water stays clear, so the floor shows through. Turtle Rock's lava is
 redrawn the same way, churning under a cooling crust.
 
 <p align="center">
-  <img src="docs/screenshots/anim-lake.gif" alt="Link swims a slow loop through Lake Hylia's HD water, light rippling across the surface around a whirlpool below him" width="800">
+  <img src="docs/screenshots/anim-lake.gif" alt="A close look at Link swimming a loop through Lake Hylia's HD water: rings of wake spread out behind him as he goes, his reflection moves beneath him, and light ripples across the surface" width="560">
 </p>
 
 **The opening night** gets a proper storm: heavier rain that splashes where it
@@ -231,34 +231,43 @@ SDL's GPU renderer (Metal on a Mac, Vulkan on Windows and Linux) the looks run
 as real shaders.
 
 <p align="center">
-  <img src="docs/screenshots/crt-tv-full.png" alt="Consumer TV: the Tower of Hera in widescreen on a curved tube, framed by a TV bezel that catches the screen's light" width="800">
+  <img src="docs/screenshots/crt-tv-full.png" alt="Consumer TV: the top of Hyrule Castle's tower at sunset, on a curved tube with a soft glow, framed by a TV bezel that catches the screen's light" width="796">
 </p>
 
-<details>
-<summary><b>All six looks, up close</b></summary>
+**Every look, side by side.** The same frame, cut into a strip for each:
 
-<br>
+<p align="center">
+  <img src="docs/screenshots/crt-all.png" alt="One sunset frame cut into seven vertical strips, labeled Off, Scanlines, Arcade, Soft, Consumer TV, Composite and LCD, each strip drawn through that look" width="796">
+</p>
 
-<table>
-  <tr>
-    <td><img src="docs/screenshots/crt-off.png" alt="Off: plain, even pixels" width="380"><br><b>Off</b>: plain pixels, for comparison</td>
-    <td><img src="docs/screenshots/crt-scanlines.png" alt="Scanlines: dark gaps between the lines" width="380"><br><b>Scanlines</b>: scanlines alone, the beams fattening on bright colors and thinning in the dark</td>
-  </tr>
-  <tr>
-    <td><img src="docs/screenshots/crt-arcade.png" alt="Arcade: hard lines and a strong aperture grille" width="380"><br><b>Arcade</b>: hard lines and a strong grille, like an arcade monitor up close</td>
-    <td><img src="docs/screenshots/crt-soft.png" alt="Soft: gentle lines and a faint shadow mask" width="380"><br><b>Soft</b>: gentle lines and a faint shadow mask</td>
-  </tr>
-  <tr>
-    <td><img src="docs/screenshots/crt-tv.png" alt="Consumer TV: soft lines, a slot mask and a glow" width="380"><br><b>Consumer TV</b>: soft lines, a slot mask, a glow, a little smear and darker corners, curved and framed</td>
-    <td><img src="docs/screenshots/crt-composite.png" alt="Composite: color bleeding past its edges, halos and a ghost" width="380"><br><b>Composite</b>: a real NTSC signal taken apart by a cheap TV: rainbows on dithering, dot crawl, color bleeding, halos and a ghost from the cable</td>
-  </tr>
-  <tr>
-    <td><img src="docs/screenshots/crt-lcd.png" alt="LCD: a fine grid between the pixels" width="380"><br><b>LCD</b>: a handheld's screen: a fine grid between the pixels, no lines</td>
-    <td></td>
-  </tr>
-</table>
+**Up close,** at the exact size they're drawn, four screen pixels to a SNES
+pixel:
 
-</details>
+<p align="center">
+  <img src="docs/screenshots/crt-off.png" alt="Off: plain, even pixels, the sunset and Link drawn crisp" width="400">
+  <img src="docs/screenshots/crt-scanlines.png" alt="Scanlines: dark gaps between the lines, the beams fattening on the bright sun" width="400">
+</p>
+<p align="center">
+  <img src="docs/screenshots/crt-arcade.png" alt="Arcade: hard lines and a strong aperture grille, red, green and blue stripes visible in the sky" width="400">
+  <img src="docs/screenshots/crt-soft.png" alt="Soft: gentle lines and a faint shadow mask" width="400">
+</p>
+<p align="center">
+  <img src="docs/screenshots/crt-tv.png" alt="Consumer TV: soft lines, a slot mask, and a warm glow around the sun and the gold stone" width="400">
+  <img src="docs/screenshots/crt-composite.png" alt="Composite: colors bleeding past their edges, halos around Link, and a faint ghost from the cable" width="400">
+</p>
+<p align="center">
+  <img src="docs/screenshots/crt-lcd.png" alt="LCD: a fine grid between the pixels, no scanlines" width="400">
+  <img src="docs/screenshots/crt-bezel.png" alt="The corner of the Consumer TV picture: the image bowed like a tube, inside a dark plastic bezel lit by the screen" width="400">
+</p>
+
+| Look | What it imitates |
+| --- | --- |
+| **Scanlines** | Scanlines alone, the beams fattening on bright colors and thinning in the dark |
+| **Arcade** | Hard lines and a strong grille, like an arcade monitor up close |
+| **Soft** | Gentle lines and a faint shadow mask |
+| **Consumer TV** | A home TV: soft lines, a slot mask, a glow, a little smear and darker corners, curved and framed |
+| **Composite** | A real NTSC signal taken apart by a cheap TV: rainbows on dithering, dot crawl, color bleeding, halos and a ghost from the cable |
+| **LCD** | A handheld's screen: a fine grid between the pixels, no lines |
 
 **CRT Scanlines**, **CRT Mask**, **CRT Glow** and **CRT Afterglow** turn each
 part up or down, from 0 to 200% of the look as it comes. **CRT Curvature**
