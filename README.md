@@ -117,7 +117,12 @@ Each save file has its own difficulty. A new file asks for **Easy**,
 **Normal** or **Hard** after you name it, and the **Difficulty** page of the
 Select menu changes it any time, or sets each part of it by hand:
 
-<img src="docs/screenshots/settings-difficulty.png" alt="The Difficulty page with the Easy preset: half damage taken, double invincibility, more hearts when low, safe pit falls and Retry Room" width="384">
+<table>
+  <tr>
+    <td><img src="docs/screenshots/difficulty-choose.png" alt="Choose Your Difficulty, as a new file asks it: Easy, Normal or Hard, each with a line on what it does" width="384"></td>
+    <td><img src="docs/screenshots/settings-difficulty.png" alt="The Difficulty page with the Easy preset: half damage taken, double invincibility, more hearts when low, safe pit falls and Retry Room" width="384"></td>
+  </tr>
+</table>
 
 | Setting | Choices |
 | --- | --- |
@@ -208,6 +213,8 @@ modern menu and the retro 8x8 one, and **Start Menu** turns it off. It plays
 the file select's music softly while it's open; **Menu Music** turns that
 off.
 
+<img src="docs/screenshots/start-settings.png" alt="The start menu's Settings screen, its General settings listed down the left with an info panel beside them" width="640">
+
 **In the game,** press Select. The menu slides down with Continue, Save and
 Continue, and Save and Quit, with the settings on the pages after it: General,
 Graphics, Sound, Features, Controls, Achievements and Difficulty. L and R move
@@ -220,7 +227,7 @@ settings too.
     <td><img src="docs/screenshots/settings-general.png" alt="The General settings page: Start Menu, Start Menu Style, Menu Music, 40th Banner, Check For Updates, Update Channel and Autosave" width="384"></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/settings-info.png" alt="The info box for Rumble, explaining what it does" width="384"></td>
+    <td><img src="docs/screenshots/settings-info.png" alt="The info box for Start Menu, explaining what it does and when it takes effect" width="384"></td>
     <td><img src="docs/screenshots/file-select.png" alt="The player select screen, with Settings beside Quit Game" width="384"></td>
   </tr>
 </table>
@@ -339,15 +346,16 @@ Everything to do with the assets besides playing: building them, exporting the
 maps, text, graphics and music to edit, building them back (by itself, each
 time you save a change, if you like), and playing to try it. They show the
 exported pictures, check `.zspr` Link sprites, and add languages from
-translated ROMs. **Tools** on the start menu opens them, driven by mouse, keys
-or a pad; **Start Menu** in the corner goes back, and **Play** goes straight
-into the game. Mods and translations play straight from the start menu, which
-marks them as custom assets.
+translated ROMs. **Tools** on the start menu opens them right there in the
+menu: the pages down the left, the one you picked in the middle, and what each
+job has to say in a column of its own. Mouse, keys or a pad all drive it, and
+**Back** returns to the menu. Mods and translations play straight from the
+start menu, which marks them as custom assets.
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/tools-build.png" alt="The tools window: a sidebar of tasks with Play at its foot, and the Build Assets page with a US ROM picked" width="480"></td>
-    <td><img src="docs/screenshots/tools-graphics.png" alt="The Graphics page, showing Link's exported sprite sheet" width="480"></td>
+    <td><img src="docs/screenshots/tools-build.png" alt="Tools in the start menu: its pages down the left, the Build Assets page in the middle, and the activity column on the right" width="480"></td>
+    <td><img src="docs/screenshots/tools-mod.png" alt="The Mod the Game page: a work folder to export to and build back from, with an option to rebuild whenever a file is saved" width="480"></td>
   </tr>
 </table>
 
