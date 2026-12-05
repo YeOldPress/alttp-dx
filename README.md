@@ -3,29 +3,35 @@
 *The Legend of Zelda: A Link to the Past*, rebuilt to run natively on PC,
 with the extras a modern re-release would have.
 
-<img src="docs/screenshots/start-menu.png" alt="The ALTTP-DX start menu, with Settings, Features, Controls, Play and Randomizer" width="480">
+<img src="docs/screenshots/start-menu.png" alt="The ALTTP-DX start menu: the Triforce and the title in gold rings, with Settings, Features, Controls, Achievements, Tools, Music, Play and Randomizer" width="640">
 
-- **CRT filters:** seven looks, from clean scanlines to an arcade monitor to
-  a composite signal falling apart on a cheap TV, run as real GPU shaders,
-  with curvature, a TV bezel, afterglow and HDR
+- **Dynamic lighting:** torches that really light the room, soft shadows,
+  glowing lava and magic, a storm on the opening night, and a lantern whose
+  light walls and cliffs block
+- **HD water and lava,** redrawn at your screen's own resolution, with waves,
+  foam, reflections and a wake behind Link when he swims
+- **Particles:** embers, sparks, leaves, splashes, mist, fireflies, drifting
+  dust, heat shimmer and shockwaves
+- **Difficulty:** Easy, Normal or Hard for each save file, or every part of
+  it set by hand, and a **Retry Room** that puts Link back at the door when
+  he falls
+- **Widescreen,** with a camera that keeps the whole wide picture in the area
+  you're in and a HUD that moves out to the edges
+- **CRT filters:** seven looks, from clean scanlines to a composite signal
+  falling apart on a cheap TV, run as real GPU shaders, with curvature, a TV
+  bezel, afterglow and HDR
+- **Randomizer:** built in, with alttpr.com's settings and presets, and an
+  item tracker that updates itself
+- **MSU-1** music packs, as many as you like, with tracks as `.pcm`, FLAC, Ogg
+  Vorbis or `.opuz`
+- **Quality of life:** item switching with L and R, a second item on X, Save
+  and Continue, continuing from the dungeon you saved in, and optional
+  gameplay tweaks and bug fixes
+- **Achievements:** 49 of them, from the story to the secrets to a few
+  challenges
+- **Rumble** for hits, explosions, bosses, the hammer and more
 - **Updates itself:** the start menu offers each new version and installs it
   when you say so
-- **Widescreen**, with a camera that keeps the whole wide picture in the area
-  you're in and a HUD that moves out to the edges
-- **Dynamic lighting:** flickering torches that really light the room, soft
-  shadows, glowing lava, lightning and magic, plus embers, sparks, leaves,
-  splashes and mist
-- **Rumble** for hits, explosions, bosses, the hammer and more
-- **MSU-1** music packs, including deluxe packs, with tracks as `.pcm`, FLAC,
-  Ogg Vorbis or `.opuz`
-- **Settings everywhere:** a start menu before the game, and the same settings
-  inside it, each with a description
-- **Achievements:** 49 of them, from the story to the secrets to a few
-  challenges, with a banner when one unlocks
-- **Quality of life:** item switching with L and R, a second item on X, Save
-  and Continue, and optional gameplay tweaks and bug fixes
-- **Randomizer:** a built-in one with alttpr.com's settings and presets, and
-  an item tracker that auto updates
 - **Modding and languages:** the tools are built in, under **Tools** on the
   start menu
 
@@ -43,24 +49,26 @@ each platform, with everything it needs inside, the tools included:
 | Linux x86_64, glibc 2.35+ | `alttp-dx-*-x86_64.AppImage` |
 | Windows x86_64 | `alttp-dx-*-windows-x86_64.zip` |
 
-Up to v1.8 the tools were a download of their own, `zelda3-tools`; from v1.9
-they're in the game, and that one can go. The **Nightly** release is the latest work
-in progress, rebuilt overnight whenever something's changed; the numbered
-releases are the ones to play.
+The numbered releases are the ones to play. **Nightly** is the latest work in
+progress, rebuilt overnight whenever something's changed.
 
-The Mac app isn't notarized, so the first time, run
-`xattr -dr com.apple.quarantine /Applications/ALTTP-DX.app` or allow it under
-System Settings → Privacy & Security. On Linux, `chmod +x` the AppImage first.
-On Windows, SmartScreen asks once: "More info", then "Run anyway". Put the
-game somewhere you can write to, so it can update itself.
+- **Mac:** the app isn't notarized, so the first time, run
+  `xattr -dr com.apple.quarantine /Applications/ALTTP-DX.app` or allow it
+  under System Settings → Privacy & Security.
+- **Linux:** `chmod +x` the AppImage first. If it complains about FUSE,
+  install `libfuse2` or `fuse3`, or run it with `--appimage-extract-and-run`.
+- **Windows:** SmartScreen asks once: "More info", then "Run anyway".
+
+Put the game somewhere you can write to, so it can update itself. Up to v1.8
+the tools were a separate download, `zelda3-tools`; they're inside the game
+now, and the old download can go.
 
 ### Updates
 
-From v1.8 on, you download the game by hand once. When the start menu opens,
-it asks GitHub in the background whether there's a newer version, and if
-there is, an **Update** button shows up under the title. Nothing downloads
-until you press it. The game checks the download against the size and SHA-256
-GitHub publishes, puts it in place and restarts:
+When the start menu opens, it asks GitHub in the background whether there's a
+newer version. If there is, an **Update** button shows up under the title.
+Nothing downloads until you press it. The game checks the download against
+the size and SHA-256 GitHub publishes, puts it in place and restarts:
 
 - **Mac:** the whole `ALTTP-DX.app` is swapped for the new one. A file the
   game downloads itself isn't quarantined, so `xattr` is a one-time thing.
@@ -69,18 +77,19 @@ GitHub publishes, puts it in place and restarts:
 - **Windows:** the files beside `zelda3.exe` are replaced, except your
   `zelda3.ini`.
 
-Your saves and settings carry over. Under **General**, **Check For Updates**
-turns this off, and **Update Channel** picks **Releases** or **Nightly**. The
-start menu's bottom-right corner says which version you're on, and a build
-you made yourself never offers to update. From a terminal, `--version` prints the version,
-`--check-update releases` asks without changing anything, and
+Your saves and settings carry over. Under General, **Check For Updates** turns
+this off, and **Update Channel** picks **Releases** or **Nightly**. The start
+menu's bottom-right corner shows which version you're on, and a build you made
+yourself never offers to update. From a terminal, `--version` prints the
+version, `--check-update releases` asks without changing anything, and
 `--update releases` (or `nightly`) does the whole thing.
 
 ## Playing
 
 Start the game, give it your ROM when it asks (drag the `.sfc` onto the
 window), and press **Play**. It builds its assets from the ROM once and checks
-them every time after that.
+them every time after that. A new save file asks how hard you want it, right
+after you name it.
 
 | Button | Key | | Key | Action |
 | --- | --- | --- | --- | --- |
@@ -94,27 +103,59 @@ them every time after that.
 | L / R | C / V | | | |
 
 Everything can be rebound, from **Controls** in the start menu or in the game.
+The menus name each button by what's printed on your pad, Xbox, PlayStation or
+Switch.
 
 The Mac app and the AppImage keep `zelda3.ini`, the assets and your saves in
 `~/Library/Application Support/alttp-dx` or `~/.local/share/alttp-dx`. On
 Windows everything stays in the game's folder. If you played it back when it
 was called alttp-zig, your old folder moves over by itself on the first start.
 
-## Lighting and particles
+## Difficulty
 
-Dark rooms are lit for real: torches, braziers and sconces flicker and light
+Each save file has its own difficulty. A new file asks for **Easy**,
+**Normal** or **Hard** after you name it, and the **Difficulty** page of the
+Select menu changes it any time, or sets each part of it by hand:
+
+<img src="docs/screenshots/settings-difficulty.png" alt="The Difficulty page with the Easy preset: half damage taken, double invincibility, more hearts when low, safe pit falls and Retry Room" width="384">
+
+| Setting | Choices |
+| --- | --- |
+| **Damage Taken** | Quarter, Half, Three Quarters, Normal, One and a Half, Double, Quadruple, One Hit |
+| **Damage Dealt** | Half, Three Quarters, Normal, One and a Half, Double |
+| **Invincibility** | how long Link blinks after a hit: Normal, One and a Half, Double, Triple |
+| **Hearts** | None, Normal, or More When Low (a heart where an enemy would have dropped nothing, while the low health beep is sounding) |
+| **Pit Falls** | Hurt, or Safe |
+| **Magic and Ammo** | Normal, Half Magic, or Free (no magic, arrows or bombs used up) |
+| **Game Over** | Normal, or Retry Room |
+
+- **Easy** halves the damage Link takes, doubles his invincibility, drops
+  more hearts when he's low, makes pits safe and turns on Retry Room.
+- **Normal** is the game exactly as it was made.
+- **Hard** doubles the damage Link takes, and enemies, grass and pots stop
+  giving out hearts.
+
+Changing any row by hand makes it **Custom**.
+
+**Retry Room** takes a snapshot in memory each time Link walks into a new room
+or area. When he falls, the game over screen offers to put him back where he
+came in, with at least the hearts Continue would give him. The save file isn't
+touched, so whatever he picked up in that room since walking in is gone again.
+**Game Over** leaves the usual choices.
+
+Playing a file on anything easier than Normal turns its achievements off for
+good, the same as cheats do. Just looking through the settings doesn't count.
+Randomizer seeds always play on Normal: they have plenty of settings of their
+own.
+
+## Lighting, water and weather
+
+Dark rooms are lit for real. Torches, braziers and sconces flicker and light
 the room around them, walls cast soft shadows, and anything that burns,
 sparks or glows lights up its surroundings, from fire rod shots to Turtle
 Rock's lava to Agahnim's lightning. Rooms that aren't dark dim a little when
 they have a fire for it to light, and rooms without one are left as the
-original draws them. Embers rise off fire, the sword sparks off walls, cut
-bushes shed leaves, waterfalls throw up mist, the air shimmers over lava and
-the desert sand, bombs send shockwaves rippling out, fireflies blink in the
-Lost Woods, dust drifts in the light from windows, magic and crystals bloom,
-and the opening night gets a proper storm. Water, out in the world and down in the dungeons, is
-redrawn at the screen's own resolution, with drifting light, fine wisps, foam
-along the shore, and Link reflected in it. Turtle Rock's lava is too, molten and
-churning under a cooling crust.
+original draws them.
 
 <table>
   <tr>
@@ -127,29 +168,56 @@ churning under a cooling crust.
   </tr>
 </table>
 
-It's all drawing; the game plays the same with it on or off. **Dynamic
+**Water,** out in the world and down in caves and dungeons, is redrawn at the
+screen's own resolution. Deep water reads darker than the shallows, small
+waves catch the light, foam breaks along the shore, Link leaves a wake when he
+swims, and he and anything else in the water are reflected in it. Swamp
+Palace's water stays clear, so the floor shows through. Turtle Rock's lava is
+redrawn the same way, churning under a cooling crust.
+
+**The opening night** gets a proper storm: heavier rain that splashes where it
+lands, and lightning that no longer strikes on a fixed beat. Link's lantern
+throws a warm pool of light around him, held a step ahead, and the house,
+cliffs, bushes and rocks cast shadows in it.
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/lighting-water.png" alt="Link swimming in Lake Hylia by the whirlpool, the water redrawn smooth with drifting light and foam" width="384"></td>
+    <td><img src="docs/screenshots/lighting-rain.png" alt="The rainy opening night outside Link's house, his lantern lighting the grass around him" width="384"></td>
+  </tr>
+</table>
+
+**Particles:** embers rise off fire, the sword sparks off walls, cut bushes
+shed leaves, waterfalls throw up mist, the air shimmers over lava and the
+desert sand, bombs send shockwaves rippling out, fireflies blink in the Lost
+Woods, dust drifts in the light from windows, and magic and crystals bloom.
+
+It's all drawing: the game plays the same with it on or off. **Dynamic
 Lighting**, **Lighting Quality** (Full, or Simple for slower graphics cards),
 **Room Dimming**, **Particles** and **HD Water/Lava** are under Graphics in
-Settings. Shadows, glow and HD Water/Lava need a GPU.
+Settings, each with a before-and-after picture of your own game. Shadows,
+glow and HD Water/Lava need a GPU. **Dim Flashes** softens the lightning and
+the flicker.
 
 ## Settings
 
-**The start menu** opens before the game: Settings, Features, Controls,
-building the assets, and Play. Press Y or I on any setting to see what it
-does. Turn the menu off with **Start Menu** in Settings.
+**The start menu** opens before the game: Play, Settings, Features, Controls,
+Music, Tools, Randomizer and the achievements. Press Y or I on any setting to
+see what it does. **Start Menu Style** under General switches between the
+modern menu and the retro 8x8 one, and **Start Menu** turns it off. It plays
+the file select's music softly while it's open; **Menu Music** turns that
+off.
 
-The menu plays the file select's music softly while it's open (the MSU
-pack's when MSU is on); turn it off with **Menu Music** under General.
-
-**In the game**, press Select. The menu slides down with Continue, Save and
-Continue, and Save and Quit, and the settings on the pages after it, L and R
-to move between them. Select again puts it away. The player select screen has
-the settings too.
+**In the game,** press Select. The menu slides down with Continue, Save and
+Continue, and Save and Quit, with the settings on the pages after it: General,
+Graphics, Sound, Features, Controls, Achievements and Difficulty. L and R move
+between them, and Select again puts it away. The player select screen has the
+settings too.
 
 <table>
   <tr>
     <td><img src="docs/screenshots/pause-menu.png" alt="The Select menu: Paused, with Continue, Save and Continue, and Save and Quit" width="384"></td>
-    <td><img src="docs/screenshots/settings-general.png" alt="The General settings page, with Rumble selected and its meter full" width="384"></td>
+    <td><img src="docs/screenshots/settings-general.png" alt="The General settings page: Start Menu, Start Menu Style, Menu Music, 40th Banner, Check For Updates, Update Channel and Autosave" width="384"></td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/settings-info.png" alt="The info box for Rumble, explaining what it does" width="384"></td>
@@ -158,6 +226,22 @@ the settings too.
 </table>
 
 Most settings take effect straight away. The ones that can't say so.
+
+### Gameplay tweaks
+
+Under **Features**, each one off or on:
+
+- **Switch Items With L/R** and **Second Item On X**
+- **Continue From Dungeon:** save in a dungeon, and continuing starts at its
+  entrance instead of Link's House or the Sanctuary
+- **Turn While Dashing**, **Cancel Bird Travel**, and **Mirror To Dark World**
+- **Collect With Sword** (hearts and the like) and **Break Pots With Sword**
+- **More Active Bombs**, **Carry More Rupees**, and **Max Items In Yellow**
+- **Digging Game Pity:** the digging game's heart piece after 250 digs
+  without it
+- **No Low Health Beep** and **Skip Intro**
+- **Misc Bug Fixes**, and **Game Changing Fixes** for the ones that change
+  how the game plays
 
 ### CRT filters
 
@@ -207,104 +291,58 @@ version of itself.
 There are 49 achievements: the story, collecting things, the side quests and
 secrets, and a few challenges, such as beating a boss without being hit. Each
 one unlocks with a banner at the top of the screen. The list is in the start
-menu and on the last page of the Select menu, with what each one asks for.
+menu and on the Select menu's Achievements page, with what each one asks for.
 
 They count across all three save files and are kept in
 `saves/achievements.txt`. Loading a save that's already far along unlocks
 everything it has done. Cheats pause them until you're back at the title or
-the file select, and randomizer seeds don't count.
+the file select. Randomizer seeds and files played easier than Normal don't
+count.
 
-### MSU-1
+### Music and MSU-1
 
-Turn on **MSU Audio** under Sound (`EnableMSU = true`), and track `n` plays
-from `<MSUPath><n>`, as `.pcm`, `.flac`, `.ogg` or `.opuz`: the first of those
-there, whichever kind it is. Mono and stereo output both work, at any
-**Audio Frequency**.
+**Music** on the start menu holds the game's own soundtrack and every MSU-1
+pack you've installed, each to listen to track by track. **Import a Pack…**
+(or a folder, `.zip` or `.7z` dropped on the window) copies a pack into a
+folder of its own and can store its `.pcm` tracks as FLAC, about half the
+size with exactly the same sound. Turn on **MSU Audio** under Sound and pick
+the pack with **MSU Pack**. Deluxe packs, with a track for each area, work
+too.
 
-Deluxe packs have a track for each area and doorway rather than each song. A
-pack says it's one in a `pack.ini` beside its tracks (`Deluxe = 1`), which an
-import sets when the pack has deluxe-only tracks and the Music screen
-switches either way. Where a deluxe pack leaves an area out, its ordinary
-track for that song plays. Older inis that said `deluxe`, `opuz` or
-`deluxe-opuz` are turned into `true` (and a `pack.ini`) when the game starts.
-
-FLAC sounds exactly like the `.pcm` in about half
-the space; Ogg Vorbis takes about an eighth, and you won't hear the difference
-either. They can be any sample rate (the game matches them to its own) and
-keep their loop point as a `LOOPSTART` tag, in samples at the track's own
-rate, the way game music rips usually do. To make your own from a
-`.pcm`, skip its 8-byte header, which holds the loop point:
-
-```sh
-tail -c +9 track-1.pcm > track-1.raw
-oggenc -r -q 5 -c LOOPSTART=123456 -o track-1.ogg track-1.raw
-```
-
-MP3 isn't supported: it pads every file with a little silence, which would
-click at each loop.
-
-**Music** on the start menu is where the soundtracks live. On the left are the
-game's own soundtrack, every installed pack and **Import a Pack…**; on the
-right, the one picked, with its tracks to listen to (by name, the game's
-tracks a pack leaves out greyed, since the SNES music plays there instead).
-Along the bottom is a player: back, play or pause, on, and stop, with what's
-playing, how far in and how long it is. When a track ends the next one plays.
-A pack's tracks play through once; the game's own songs loop for ever, so the
-player gives each two and a half minutes and fades it out, as players of game
-music do. P (or Y on a pad) plays and pauses, and `[` `]` (or
-the shoulder buttons) skip. A click picks a track, and a click on the picked
-one plays it.
-
-**Import a Pack…** (or a pack's folder, `.zip` or `.7z` dropped on the window)
-finds the tracks whatever the pack calls them, says what it found, asks what to
-call the pack (its folder or archive's name to start with), and copies it into
-a folder of its own, `msu/<name>/`, so you can keep as many soundtracks as you
-like. A bar shows how far it's got, and B or Esc stops it without touching the
-packs you have. The one just imported is the one that plays, with MSU switched
-on if it wasn't. Importing a pack again replaces only that pack. A pack of
-`.pcm` tracks can go in as FLAC, ticked unless you untick it as you name it.
-Each track is decoded again and checked against the original, sample for
-sample, before the `.pcm` is let go of.
-
-For each pack, **Use This Pack** plays it in the game (so does **MSU Pack**
-under Sound), **Deluxe** says whether it's a deluxe pack, **Shrink to FLAC**
-does to its `.pcm` tracks what the import can, **Rename** changes its name (and
-`MSUPath` with it, if it's the one playing), **Show** opens its folder, and
-**Delete** asks first. A pack installed by an older version, loose in `msu/`
-itself, is moved into `msu/Earlier import/` the first time the game starts, and
-`MSUPath` follows. The Music screen is the modern start menu's; in the retro
-style, **Import MSU-1** brings packs in as it always did.
+[The MSU-1 guide](docs/msu.md) has the rest: the Music screen, importing,
+deluxe packs and track formats.
 
 ## Randomizer
 
 **Randomizer** in the start menu makes a seed here and plays it in the game
-itself, with everything this port adds: pick one of
-alttpr.com's presets or set its settings one by one (world state, glitches,
-item placement, dungeon items, accessibility, goal, crystals, swords, item
-pool and functionality, hints and boss shuffle), roll or type a seed, and
-play. Each seed keeps its own save, apart from the ordinary game's, and
-**Continue** lists them with their progress and settings. It's the
-[VT randomizer](https://github.com/sporchia/alttp_vt_randomizer)'s logic
-(alttpr.com's) ported over, every location randomized and every seed checked
-to be beatable. An item tracker goes over the game, in its own window or
-over the whole picture on a controller trigger; it colors what's in logic
-and takes clicks, for checks you've done and guesses at prizes and
-medallions. Seeds generated on [alttpr.com](https://alttpr.com) itself play
-in alttpr-player, a project of its own.
+itself, with everything this port adds. Pick one of alttpr.com's presets or
+set its settings one by one: world state, glitches, item placement, dungeon
+items, accessibility, goal, crystals, swords, item pool and functionality,
+hints and boss shuffle. Then roll or type a seed and play. Each seed keeps its
+own save, apart from the ordinary game's, and **Continue** lists them with
+their progress and settings.
 
-[The randomizer guide](docs/randomizer.md) has the rest: the randomizer's
-settings and how it differs from alttpr.com, the tracker and its options.
+It's the [VT randomizer](https://github.com/sporchia/alttp_vt_randomizer)'s
+logic (alttpr.com's) ported over, every location randomized and every seed
+checked to be beatable. An item tracker goes over the game, in its own window
+or over the whole picture on a controller trigger. It colors what's in logic
+and takes clicks, for checks you've done and guesses at prizes and medallions.
+Seeds generated on [alttpr.com](https://alttpr.com) itself play in
+alttpr-player, a project of its own.
+
+[The randomizer guide](docs/randomizer.md) has the rest: the settings and how
+they differ from alttpr.com, the tracker and its options.
 
 ## Tools
 
 Everything to do with the assets besides playing: building them, exporting the
 maps, text, graphics and music to edit, building them back (by itself, each
-time you save a change, if you like), then playing to try it. They show the
-exported pictures and check `.zspr` Link sprites, and add languages from
-translated ROMs. Music and MSU-1 packs are on the start menu's Music screen. **Tools** on the start menu opens their window, which a mouse, the keys
-or a pad all drive; **Start Menu** in its corner goes back, and **Play** goes
-straight into the game. From a terminal, `zelda3 tools` opens the window too,
-and a command does the job without one:
+time you save a change, if you like), and playing to try it. They show the
+exported pictures, check `.zspr` Link sprites, and add languages from
+translated ROMs. **Tools** on the start menu opens them, driven by mouse, keys
+or a pad; **Start Menu** in the corner goes back, and **Play** goes straight
+into the game. Mods and translations play straight from the start menu, which
+marks them as custom assets.
 
 <table>
   <tr>
@@ -313,22 +351,22 @@ and a command does the job without one:
   </tr>
 </table>
 
+From a terminal, `zelda3 tools` opens the window, and a command does the job
+without one:
+
 ```sh
 zelda3 tools export --rom zelda3.sfc --out my_mod
 zelda3 tools build --from my_mod
 zelda3 tools extract-dialogue --rom german.sfc --out langs
 zelda3 tools build --languages de,fr --lang-dir langs
-zelda3 tools check-msu my_pack.zip
-zelda3 tools import-msu my_pack.7z --name "My Pack"
-zelda3 tools shrink-msu
 zelda3 tools help
 ```
 
 On a Mac, `zelda3` is `ALTTP-DX.app/Contents/MacOS/zelda3`; on Linux, the
 AppImage takes the same commands.
 
-Set `Language = de` (or whichever) in `zelda3.ini` to play in a language you've
-added. Only the US ROM builds the asset file; its SHA-256 is
+To play in a language you've added, pick it with **Language** under General.
+Only the US ROM builds the asset file; its SHA-256 is
 `66871d66be19ad2c34c927d6b14cd8eb6fc3181965b6e517cb361f7316009cfb`.
 
 ## Building
@@ -359,6 +397,13 @@ and copy `SDL3.dll` next to the binaries. The same flags with
 
 [The command-line notes](docs/command-line.md) cover the debug keys, rendering
 frames without a window, and checking the game against the original.
+
+## Contributing
+
+Pull requests go against `dev`, one feature per pull request. Ideas and code
+are welcome as issues too, one issue per feature. Everything gets a look,
+though not everything gets merged. Menu and UI changes are the exception: the
+menus are being built as one system, so those stay in house.
 
 ## Where it comes from
 
