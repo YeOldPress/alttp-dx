@@ -58,6 +58,17 @@ fn bg1Underneath(i: usize) bool {
     return g_layers[i] >> 4 == 0;
 }
 
+/// The PPU's number for the backdrop, the color behind every layer.
+const kBackdropLayer = 5;
+
+/// Whether the main screen's only the backdrop at a pixel: whatever the
+/// subscreen adds onto it is all there is to see there. Some rooms (a cave
+/// in Death Mountain, with its pools) are drawn that way, all on the
+/// subscreen, nothing on the main one but the sprites.
+fn onlyBackdropOver(i: usize) bool {
+    return g_layers[i] & 0xf == kBackdropLayer;
+}
+
 /// The light added to each pixel, per channel, 256 being all of the pixel
 /// as drawn.
 var g_light: [kMaxHeight * kMaxWidth][3]u16 = undefined;
@@ -711,11 +722,16 @@ fn noteRoomWater(room: i32, bg1_shown: bool) void {
 }
 
 /// Playing in a dungeon or cave, menus over it included, and while the
-/// circle closes or opens on it going out or coming in.
+/// circle closes or opens on it going out or coming in. And falling into
+/// one through a hole, once the room's loaded and up on the screen (from
+/// the fall's third step), Link still on his way down into it: into its
+/// water, as like as not.
 fn inDungeonPlay() bool {
     var module = vars.main_module_index.*;
     if (module == 14) module = vars.saved_module_for_menu.*;
-    return module == 7 or ((module == 15 or module == 16) and vars.player_is_indoors.* != 0);
+    const indoors = vars.player_is_indoors.* != 0;
+    return module == 7 or ((module == 15 or module == 16) and indoors) or
+        (module == 17 and indoors and vars.subsubmodule_index.* >= 3);
 }
 
 /// Playing out in the world, menus over it included, and while the circle
@@ -885,6 +901,45 @@ fn outdoorTilesShown() bool {
     return (module == 9 or module == 11) and sub == 0;
 }
 
+/// The overworld's tiles on the screen and its margins, as solid to light
+/// as outdoorSolidTiles makes them: a row of tiles past the screen's last.
+const kOwSolidRows = 224 / 8 + 2;
+const kOwSolidCols = kMaxWidth / 8 + 2;
+var g_ow_solid: [kOwSolidRows][kOwSolidCols]u8 = undefined;
+
+/// How many tiles up from its foot a solid block's face goes. Seen from
+/// above and in front as the world is, a house or a cliff shows its face
+/// at the bottom and its top (a roof, the ground up on the cliff) past
+/// that, which a light down in front of it shouldn't reach.
+const kFaceTiles = 4;
+
+/// Fills g_ow_solid from the tile at (tx0, ty0), in 8 pixel steps. A wall's
+/// face is solid, lit wherever a light can see it. The top of the block
+/// behind it (a house's roof) is out of a lantern's reach down on the
+/// ground, from in front or beside: it's as good as open ground walled in
+/// by the block's edges, which shade it from whichever side the light's
+/// on, the way the face shades what's behind it. Only the edge itself, the
+/// eaves, catches any. Bushes and rocks, low and only half solid, are all
+/// face.
+fn outdoorSolidTiles(tx0: i32, ty0: i32) void {
+    // A tile's worth more all round, for the edges, and the face's depth
+    // more below.
+    var tiles: [kOwSolidRows + kFaceTiles + 1][kOwSolidCols + 2]u8 = undefined;
+    for (&tiles, 0..) |*row, r| for (row, 0..) |*t, c| {
+        t.* = outdoorSolidness(tx0 + @as(i32, @intCast(c)) - 1, ty0 + @as(i32, @intCast(r)) - 1);
+    };
+    for (&g_ow_solid, 0..) |*row, r| for (row, 0..) |*t, c| {
+        const at = tiles[r + 1][c + 1];
+        t.* = at;
+        if (at != 255) continue;
+        const top = for (1..kFaceTiles + 1) |d| {
+            if (tiles[r + 1 + d][c + 1] != 255) break false;
+        } else true;
+        const edge = tiles[r][c + 1] != 255 or tiles[r + 1][c] != 255 or tiles[r + 1][c + 2] != 255;
+        if (top and !edge) t.* = 0;
+    };
+}
+
 /// How solid the overworld tile at (tx, ty), in 8 pixel steps in the world,
 /// is to light: as a room's walls are (solidness), and bushes and rocks
 /// half, low as they are. Nothing past the area's edges, where the tiles
@@ -927,17 +982,14 @@ pub fn takeGpuFrame(pixels: [*]u8, pitch: usize) ?*const GpuFrame {
     // shadows are the area's own tiles', a row of them at a time.
     const outdoor_solid = !f.indoors and f.n != 0 and outdoorTilesShown();
     const ow_x0 = (f.cam_x - f.left) >> 3;
-    var ow_row: [kMaxWidth / 8 + 2]u8 = undefined;
-    var ow_ty: i32 = std.math.minInt(i32);
+    const ow_y0 = f.cam_y >> 3;
+    if (outdoor_solid) outdoorSolidTiles(ow_x0, ow_y0);
     for (0..f.height) |y| {
         const row: [*]align(1) u32 = @ptrCast(pixels + y * pitch);
         const out = g_gpu_mask[y * f.width ..][0..f.width];
         const ty: usize = @intCast(@mod(@as(i32, @intCast(y)) + f.cam_y, 512) >> 3);
         const attrs = vars.dung_bg2_attr_table[ty * 64 ..][0..64];
-        if (outdoor_solid and (@as(i32, @intCast(y)) + f.cam_y) >> 3 != ow_ty) {
-            ow_ty = (@as(i32, @intCast(y)) + f.cam_y) >> 3;
-            for (&ow_row, 0..) |*a, c| a.* = outdoorSolidness(ow_x0 + @as(i32, @intCast(c)), ow_ty);
-        }
+        const ow_r: usize = if (outdoor_solid) @intCast(((@as(i32, @intCast(y)) + f.cam_y) >> 3) - ow_y0) else 0;
         for (out, 0..) |*o, x| {
             const m = row[x] >> 24;
             row[x] &= 0xffffff;
@@ -945,7 +997,7 @@ pub fn takeGpuFrame(pixels: [*]u8, pitch: usize) ?*const GpuFrame {
             const solid: u32 = if (f.indoors)
                 solidness(attrs[tx])
             else if (outdoor_solid)
-                ow_row[@intCast(((@as(i32, @intCast(x)) - f.left + f.cam_x) >> 3) - ow_x0)]
+                g_ow_solid[ow_r][@intCast(((@as(i32, @intCast(x)) - f.left + f.cam_x) >> 3) - ow_x0)]
             else
                 0;
             var water: u32 = if (f.water) waterAt(f, x, y, row[x], m != 0) else 0;
@@ -1769,7 +1821,8 @@ fn waterTile(f: *const GpuFrame, x: usize, y: usize) struct { depth: u8, near: u
 /// (Link swimming, a Zora) is left alone.
 fn backgroundAt(f: *const GpuFrame, x: usize, y: usize) bool {
     _ = f;
-    return layerAt(y * kMaxWidth + x) <= 1;
+    const i = y * kMaxWidth + x;
+    return layerAt(i) <= 1 or (onlyBackdropOver(i) and g_layers[i] >> 4 <= 1);
 }
 
 /// Whether a color is cool enough to be water's: bluer than it is red, by a
@@ -1971,7 +2024,8 @@ fn waterAt(f: *const GpuFrame, x: usize, y: usize, px: u32, scene: bool) u32 {
     // See-through water, BG1 blended in over the floor (Swamp Palace's),
     // is 200: what's under it shows through it. Water drawn in its own
     // tiles is redrawn whole.
-    const see_through = f.indoors and bg1Underneath(y * kMaxWidth + x);
+    // Over nothing but the backdrop, there's nothing under it to show.
+    const see_through = f.indoors and bg1Underneath(y * kMaxWidth + x) and !onlyBackdropOver(y * kMaxWidth + x);
     const v: u32 = if (depth != 0 and see_through) 200 else switch (depth) {
         2 => 254,
         1 => 140,
