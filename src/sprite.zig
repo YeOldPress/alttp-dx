@@ -560,7 +560,13 @@ pub export fn Sprite_HitTimer31(k: c_int) callconv(.c) void {
     const ki: usize = @intCast(k);
     if (vars.sprite_type[ki] != 0x7a or vars.is_in_dark_world.* != 0)
         return;
-    if (vars.sprite_health[ki] <= vars.sprite_give_damage[ki]) {
+    // Seven frames ahead of Sprite_MiniMoldorm_Recoil taking the hit off,
+    // this guesses whether it will kill him, so it has to guess with the
+    // damage that will actually land. Recoil leaves 251 and up (stuns and
+    // the like) alone, and so does this.
+    const dmg = vars.sprite_give_damage[ki];
+    const lands = if (dmg >= 251) dmg else difficulty.damageDealt(dmg);
+    if (vars.sprite_health[ki] <= lands) {
         vars.dialogue_message_index.* = 0x140;
         Sprite_ShowMessageMinimal();
     }
@@ -4982,6 +4988,33 @@ test "velocity to angle survives a component the table cannot reach" {
         else
             tables.kConvertVelocityToAngle_Tab1[raw];
         try std.testing.expectEqual(want, Sprite_ConvertVelocityToAngle(c.x, c.y));
+    }
+}
+
+test "Agahnim's last words wait for a hit that will really finish him" {
+    @memset(g_ram[0..0x20000], 0);
+    defer difficulty.store(.normal);
+    const k: c_int = 0;
+    vars.sprite_type[0] = 0x7a; // Agahnim, in the Light World
+    vars.is_in_dark_world.* = 0;
+
+    const Case = struct { dealt: difficulty.DamageDealt, health: u8, dmg: u8, speaks: bool };
+    for ([_]Case{
+        .{ .dealt = .normal, .health = 8, .dmg = 8, .speaks = true },
+        .{ .dealt = .normal, .health = 9, .dmg = 8, .speaks = false },
+        // Half damage: 8 lands as 4, which doesn't finish 8 health.
+        .{ .dealt = .half, .health = 8, .dmg = 8, .speaks = false },
+        .{ .dealt = .half, .health = 4, .dmg = 8, .speaks = true },
+        // Double damage: 8 lands as 16, which does finish 12.
+        .{ .dealt = .double, .health = 12, .dmg = 8, .speaks = true },
+    }) |c| {
+        difficulty.store(.{ .damage_dealt = c.dealt });
+        vars.dialogue_message_index.* = 0;
+        vars.main_module_index.* = 7;
+        vars.sprite_health[0] = c.health;
+        vars.sprite_give_damage[0] = c.dmg;
+        Sprite_HitTimer31(k);
+        try std.testing.expectEqual(c.speaks, vars.dialogue_message_index.* == 0x140);
     }
 }
 
