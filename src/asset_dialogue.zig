@@ -10,12 +10,15 @@
 //!
 //! Every language goes through the same code; asset_languages.zig says how
 //! each one's ROM stores its text and which way commands get encoded again.
+//! All but Japanese, whose text is nothing like the rest:
+//! asset_japanese.zig has it.
 
 const std = @import("std");
 const rom_mod = @import("rom.zig");
 const pack = @import("asset_pack.zig");
 const langs = @import("asset_languages.zig");
 const build_mod = @import("asset_build.zig");
+const japanese = @import("asset_japanese.zig");
 
 const Rom = rom_mod.Rom;
 const Language = rom_mod.Language;
@@ -53,6 +56,7 @@ pub fn fileName(buf: []u8, lang: Language) []const u8 {
 /// extract_resources does. Commands become bracketed names, dictionary
 /// references become the text they stand for.
 pub fn decodeStrings(alloc: std.mem.Allocator, rom: Rom, lang: Language) !Strings {
+    if (lang == .ja) return .{ .items = try japanese.decodeStrings(alloc, rom), .alloc = alloc };
     const info = langs.get(lang);
     var out: std.ArrayList([]u8) = .empty;
     errdefer {
@@ -154,7 +158,7 @@ pub const Diag = struct {
         return self.buf[0..self.len];
     }
 
-    fn set(self: *Diag, comptime fmt: []const u8, args: anytype) error{BadDialogue} {
+    pub fn set(self: *Diag, comptime fmt: []const u8, args: anytype) error{BadDialogue} {
         const written: []const u8 = std.fmt.bufPrint(&self.buf, fmt, args) catch &self.buf;
         self.len = written.len;
         return error.BadDialogue;
@@ -294,6 +298,7 @@ fn compressString(alloc: std.mem.Allocator, info: *const Lang, s: []const u8, di
                 switch (info.encoder) {
                     .org => try encodeOrg(&out, alloc, diag, name, param),
                     .new => try encodeNew(&out, alloc, diag, name, param),
+                    .japanese => unreachable, // languageEntry
                 }
             }
             i += token.len;
@@ -348,7 +353,7 @@ fn languageEntry(alloc: std.mem.Allocator, lang: Language, texts: []const []cons
     for (texts, 0..) |t, i| {
         diag.lang = lang;
         diag.message = i + 1;
-        compressed[i] = try compressString(alloc, info, t, diag);
+        compressed[i] = if (lang == .ja) try japanese.encode(alloc, t, diag) else try compressString(alloc, info, t, diag);
         done += 1;
     }
 
@@ -385,8 +390,9 @@ pub const Built = struct {
 
 /// kDialogue, kDialogueFont and kDialogueMap for a set of languages, US
 /// first. The map tells the game each language's name, which dialogue and
-/// font entry is its, and two flags: 1 for the newer command encoding, 2 for
-/// text that didn't come from the ROM the game runs.
+/// font entry is its, and its flags: 1 for the newer command encoding, 2 for
+/// text that didn't come from the ROM the game runs, 4 for the Japanese
+/// encoding.
 pub fn buildLanguages(alloc: std.mem.Allocator, list: []const Input, diag: *Diag) !Built {
     var dialogue: std.ArrayList([]u8) = .empty;
     var fonts: std.ArrayList([]u8) = .empty;
@@ -400,7 +406,11 @@ pub fn buildLanguages(alloc: std.mem.Allocator, list: []const Input, diag: *Diag
     for (list, 0..) |l, i| {
         try dialogue.append(alloc, try languageEntry(alloc, l.lang, l.texts, diag));
         try fonts.append(alloc, try build_mod.packArrays(alloc, &.{ l.font_tiles, l.font_widths }));
-        var flags: u8 = if (langs.get(l.lang).encoder == .new) 1 else 0;
+        var flags: u8 = switch (langs.get(l.lang).encoder) {
+            .org => 0,
+            .new => 1,
+            .japanese => japanese.kFlag,
+        };
         if (i != 0) flags |= 2;
         const idx: u8 = @intCast(i);
         try maps.append(alloc, try build_mod.packArrays(alloc, &.{ langs.get(l.lang).code, &.{ idx, idx, flags } }));

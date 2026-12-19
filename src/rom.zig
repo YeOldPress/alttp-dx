@@ -6,7 +6,7 @@
 const std = @import("std");
 const fileio = @import("fileio.zig");
 
-pub const Language = enum { us, de, fr, fr_c, en, es, pl, pt, redux, nl, sv };
+pub const Language = enum { us, de, fr, fr_c, en, es, pl, pt, redux, nl, sv, ja };
 
 const KnownRom = struct { sha1: *const [40]u8, lang: Language, name: []const u8 };
 
@@ -25,6 +25,7 @@ pub const kKnownRoms = [_]KnownRom{
     .{ .sha1 = "9325C22EB0A2A1F0017157C8B620BC3A605CEDE1", .lang = .redux, .name = "English Redux - https://www.romhacking.net/hacks/2594/" },
     .{ .sha1 = "FA8ADFDBA2697C9A54D583A1284A22AC764C7637", .lang = .nl, .name = "Dutch - https://www.romhacking.net/translations/1124/" },
     .{ .sha1 = "43CD3438469B2C3FE879EA2F410B3EF3CB3F1CA4", .lang = .sv, .name = "Swedish - https://www.romhacking.net/translations/982/" },
+    .{ .sha1 = "E7E852F0159CE612E3911164878A9B08B3CB9060", .lang = .ja, .name = "Zelda no Densetsu - Kamigami no Triforce (Japan)" },
 };
 
 pub const Rom = struct {

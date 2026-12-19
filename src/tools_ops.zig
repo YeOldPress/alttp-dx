@@ -80,6 +80,7 @@ pub fn languageName(lang: rom_mod.Language) []const u8 {
         .redux => "English Redux",
         .nl => "Dutch",
         .sv => "Swedish",
+        .ja => "Japanese",
     };
 }
 
@@ -219,7 +220,7 @@ pub fn parseLanguages(log: Log, text: []const u8, buf: []rom_mod.Language) ?[]ro
     var it = std.mem.tokenizeAny(u8, text, ", ");
     while (it.next()) |code| {
         const lang = langs.fromCode(code) orelse {
-            log.err("'{s}' isn't a language this knows. Try de, fr, fr-c, en, es, pl, pt, redux, nl or sv.", .{code});
+            log.err("'{s}' isn't a language this knows. Try de, fr, fr-c, en, es, pl, pt, redux, nl, sv or ja.", .{code});
             return null;
         };
         if (lang == .us) continue;

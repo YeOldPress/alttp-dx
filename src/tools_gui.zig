@@ -1287,6 +1287,7 @@ fn languageName(lang: Language) []const u8 {
         .redux => "Redux",
         .nl => "Dutch",
         .sv => "Swedish",
+        .ja => "Japanese",
     };
 }
 

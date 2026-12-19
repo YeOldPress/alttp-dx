@@ -10,7 +10,7 @@
 //! use the newer one that frees up more bytes for letters.
 const Language = @import("rom.zig").Language;
 
-pub const Encoder = enum { org, new };
+pub const Encoder = enum { org, new, japanese };
 
 pub const Lang = struct {
     /// The name the game and the file names use, like "fr-c".
@@ -35,7 +35,7 @@ pub const Lang = struct {
 /// file names.
 pub fn fromCode(code: []const u8) ?Language {
     inline for (@typeInfo(Language).@"enum".field_values) |value| {
-        const lang: Language = @enumFromInt(value);
+        const lang: Language = @fromBackingInt(@intCast(value));
         if (eqlLoose(get(lang).code, code)) return lang;
     }
     return null;
@@ -64,9 +64,26 @@ pub fn get(lang: Language) *const Lang {
         .redux => &k_redux,
         .nl => &k_nl,
         .sv => &k_sv,
+        .ja => &k_ja,
     };
 }
 
+/// Only its name is used: asset_japanese.zig reads and writes the rest.
+const k_ja = Lang{
+    .code = "ja",
+    .alphabet = &.{},
+    .dictionary = &.{},
+    .command_names = &.{},
+    .command_lengths = &.{},
+    .rom_addrs = .{ 0, 0 },
+    .command_start = 0,
+    .switch_bank = 0,
+    .finish = 0,
+    .dict_base_enc = 0,
+    .dict_base_dec = 0,
+    .escape = null,
+    .encoder = .japanese,
+};
 const k_us = Lang{
     .code = "us",
     .alphabet = &kAlphabet0,

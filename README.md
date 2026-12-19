@@ -461,6 +461,11 @@ On a Mac, `zelda3` is `ALTTP-DX.app/Contents/MacOS/zelda3`; on Linux, the
 AppImage takes the same commands. To play in a language you've added, pick it
 with **Language** under General. Only the US ROM builds the asset file.
 
+The original Japanese ROM works the same way, as `--languages ja`: everyone
+speaks Japanese, in that game's own kana and kanji. It's the dialogue that
+changes, as with any other language. The menus, the name screen and the HUD stay
+as the US game has them, and so does how the game plays.
+
 ## Building
 
 ALTTP-DX is written in [Zig](https://ziglang.org). You need Zig 0.17.0 and

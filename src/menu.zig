@@ -148,8 +148,8 @@ pub const kSettings = [_]Setting{
     .{ .section = "General", .key = "DisableFrameDelay", .label = "Disable Frame Delay", .kind = .toggle },
     .{ .section = "General", .key = "Rumble", .label = "Rumble", .kind = .{ .number = .{ .min = 0, .max = 100, .step = 10, .suffix = "%" } } },
     .{ .section = "General", .key = "Language", .label = "Language", .kind = .{ .choice = .{
-        .values = &.{ "us", "de", "fr", "fr-c", "en", "es", "pl", "pt", "redux", "nl", "sv" },
-        .labels = &.{ "English", "German", "French", "French (CA)", "English (EU)", "Spanish", "Polish", "Portuguese", "Redux", "Dutch", "Swedish" },
+        .values = &.{ "us", "de", "fr", "fr-c", "en", "es", "pl", "pt", "redux", "nl", "sv", "ja" },
+        .labels = &.{ "English", "German", "French", "French (CA)", "English (EU)", "Spanish", "Polish", "Portuguese", "Redux", "Dutch", "Swedish", "Japanese" },
     } } },
 
     .{ .section = kSectionMark, .key = "", .label = "GRAPHICS", .kind = .text },
@@ -3673,6 +3673,7 @@ fn regionName(lang: rom_mod.Language) []const u8 {
         .redux => "REDUX",
         .nl => "DUTCH",
         .sv => "SWEDISH",
+        .ja => "JAPANESE",
     };
 }
 
