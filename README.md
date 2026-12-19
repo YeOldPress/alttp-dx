@@ -40,8 +40,8 @@ by frame against it. On top of that it adds what a modern re-release would:
 dynamic lighting, HD water, widescreen, difficulty options, a built-in
 randomizer, MSU-1 soundtracks, CRT shaders and a menu for every setting.
 
-You bring your own US ROM. No game data ships with it, and once the assets are
-built, the ROM isn't needed again.
+You bring your own ROM, US or Japanese. No game data ships with it, and once
+the assets are built, the ROM isn't needed again.
 
 ## Before and after
 
@@ -149,10 +149,12 @@ the game now, and the old download can go.
 ## Getting started
 
 1. Download the game for your platform and start it.
-2. Drag your US ROM (`.sfc`) onto the window when it asks. The game builds its
-   assets from it once and checks them every time after that. The ROM it
-   wants has the SHA-256
-   `66871d66be19ad2c34c927d6b14cd8eb6fc3181965b6e517cb361f7316009cfb`.
+2. Drag your ROM (`.sfc`) onto the window when it asks. The game builds its
+   assets from it once and checks them every time after that. It takes the US
+   ROM, whose SHA-256 is
+   `66871d66be19ad2c34c927d6b14cd8eb6fc3181965b6e517cb361f7316009cfb`, or the
+   first Japanese one (1.0), whose is
+   `794e040b02c7591b59ad8843b51e7c619b88f87cddc6083a8e7a4027b96a2271`.
 3. Press **Play**. A new save file asks how hard you want it, right after you
    name it.
 
@@ -459,12 +461,18 @@ zelda3 tools help
 
 On a Mac, `zelda3` is `ALTTP-DX.app/Contents/MacOS/zelda3`; on Linux, the
 AppImage takes the same commands. To play in a language you've added, pick it
-with **Language** under General. Only the US ROM builds the asset file.
+with **Language** under General. The asset file itself is built from the US ROM
+or the Japanese one, and exporting files to edit needs the US one.
 
-The original Japanese ROM works the same way, as `--languages ja`: everyone
-speaks Japanese, in that game's own kana and kanji. It's the dialogue that
-changes, as with any other language. The menus, the name screen and the HUD stay
-as the US game has them, and so does how the game plays.
+### Playing in Japanese
+
+With only the Japanese ROM, the whole game is that one's: its title, its art,
+its script in kana and kanji, its maps where they differ, and Japanese item
+names. The port's own menus are in English, and so is the name screen, which
+has capitals, digits and marks but no kana yet.
+
+With both, build from the US ROM and add Japanese with `--languages ja`. Then
+only the dialogue changes, as with any other language.
 
 ## Building
 

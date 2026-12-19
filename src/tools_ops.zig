@@ -107,26 +107,42 @@ pub fn romInfo(alloc: std.mem.Allocator, log: Log, path: [:0]const u8) bool {
         for (rom_mod.kKnownRoms) |k| {
             if (k.lang == lang) log.info("Identified as: {s}", .{k.name});
         }
-        if (lang == .us) {
+        if (rom.buildsAssets()) {
             log.ok("This ROM can build zelda3_assets.dat.", .{});
+            if (lang != .us) log.info("It can also supply its dialogue to a US build, as an extra language.", .{});
         } else {
             log.ok("This ROM can supply its dialogue as an extra language: extract it on the Languages page, or with extract-dialogue.", .{});
         }
         return true;
     }
-    log.err("Unknown ROM. The US release of A Link to the Past is needed to build the assets.", .{});
+    log.err("Unknown ROM. The US or the Japanese release of A Link to the Past is needed to build the assets.", .{});
     return false;
 }
 
-/// Builds zelda3_assets.dat from the US ROM and writes it to `out`.
+/// Builds zelda3_assets.dat from the US or the Japanese ROM and writes it to
+/// `out`.
 pub fn buildAssets(alloc: std.mem.Allocator, log: Log, rom_path: [:0]const u8, out: [:0]const u8, extra: Extra) bool {
-    var rom = loadUsRom(alloc, log, rom_path) orelse return false;
+    var rom = loadRom(alloc, log, rom_path) orelse return false;
     defer rom.deinit();
+    if (!rom.buildsAssets()) {
+        log.err("This needs the US ROM or the Japanese one.", .{});
+        return false;
+    }
     return buildAndWrite(alloc, log, rom, null, extra, out);
 }
 
 /// The build both ways share: load the languages, build, pack, write, check.
-fn buildAndWrite(alloc: std.mem.Allocator, log: Log, rom: rom_mod.Rom, files: ?*const import_mod.Files, extra: Extra, out: [:0]const u8) bool {
+fn buildAndWrite(alloc: std.mem.Allocator, log: Log, rom: rom_mod.Rom, files: ?*const import_mod.Files, asked: Extra, out: [:0]const u8) bool {
+    // The ROM's own language is in there already.
+    var extra = asked;
+    var kept: [std.enums.values(rom_mod.Language).len]rom_mod.Language = undefined;
+    var n: usize = 0;
+    for (asked.languages) |l| {
+        if (l == rom.language or n == kept.len) continue;
+        kept[n] = l;
+        n += 1;
+    }
+    extra.languages = kept[0..n];
     var problem = import_mod.Problem{};
     var languages = import_mod.Languages.load(alloc, extra.dir, extra.languages, &problem) catch |e| {
         log.err("{s}", .{if (e == error.BadInput) problem.text() else plainError(e)});
@@ -235,7 +251,7 @@ pub fn parseLanguages(log: Log, text: []const u8, buf: []rom_mod.Language) ?[]ro
 fn loadUsRom(alloc: std.mem.Allocator, log: Log, rom_path: [:0]const u8) ?rom_mod.Rom {
     var rom = loadRom(alloc, log, rom_path) orelse return null;
     if (rom.language != .us) {
-        log.err("This needs the US ROM.", .{});
+        log.err("Exporting files, and building from them, needs the US ROM.", .{});
         rom.deinit();
         return null;
     }
@@ -274,7 +290,7 @@ pub fn exportFiles(alloc: std.mem.Allocator, log: Log, rom_path: [:0]const u8, d
 }
 
 /// Builds zelda3_assets.dat from edited files in `dir`, taking everything
-/// the files don't cover from the US ROM.
+/// the files don't cover from the US ROM, which they were exported from.
 pub fn buildFromFiles(alloc: std.mem.Allocator, log: Log, rom_path: [:0]const u8, dir: [:0]const u8, out: [:0]const u8, options: import_mod.Files.Options, extra: Extra) bool {
     var rom = loadUsRom(alloc, log, rom_path) orelse return false;
     defer rom.deinit();
@@ -302,7 +318,7 @@ fn verifyData(log: Log, data: []const u8) bool {
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(data, &digest, .{});
     const hex = std.fmt.bytesToHex(digest, .lower);
-    if (std.mem.eql(u8, &hex, asset_all.kReferenceDigest)) {
+    if (asset_all.isStandard(&hex)) {
         log.ok("Verified: matches the assets this version of the game expects.", .{});
         return true;
     }

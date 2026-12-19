@@ -16,8 +16,9 @@ const kUsage =
     \\
     \\  build [--rom ROM] [--out FILE] [--from DIR [--sprites-from-png]]
     \\        [--languages L1,L2 [--lang-dir DIR]]
-    \\                    Build zelda3_assets.dat from the US ROM, or with
-    \\                    --from, from files exported and edited in DIR.
+    \\                    Build zelda3_assets.dat from the US ROM or the
+    \\                    Japanese one, or with --from, from files exported
+    \\                    from the US ROM and edited in DIR.
     \\                    --sprites-from-png also takes the sprite sheets
     \\                    from DIR/sprites. --languages builds in
     \\                    translations extracted into --lang-dir (or the

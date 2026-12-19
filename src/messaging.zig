@@ -19,6 +19,7 @@ const rando_font = @import("rando/alttpr_font.zig");
 const main_mod = @import("main.zig");
 const util = @import("util.zig");
 const japanese = @import("asset_japanese.zig");
+const base_rom = @import("base_rom.zig");
 const tables = @import("messaging_tables.zig");
 const load_gfx = @import("load_gfx.zig");
 const misc = @import("misc.zig");
@@ -2428,10 +2429,10 @@ fn setLanguage(l: LanguageEnv) void {
     g_zenv.dialogue_flags = l.flags;
 }
 
-/// The US text, the first of the assets' languages (ZeldaSetLanguage's
-/// default).
+/// The US text, the first of the assets' languages. Built from the Japanese
+/// ROM they haven't got it, only a font for lines written in its letters.
 fn useUsLanguage() void {
-    setLanguage(.{ .blk = main_mod.FindInAssetArray(94, 0), .font = main_mod.FindInAssetArray(95, 0), .flags = 0 });
+    setLanguage(.{ .blk = main_mod.FindInAssetArray(94, 0), .font = base_rom.textFont(), .flags = 0 });
 }
 
 /// Back to the language played, once a message shown in the US text is
@@ -2519,7 +2520,7 @@ fn randoMessage(idx: u16, w: []const u8) ?[]const u8 {
 
 /// alttpr.com's font (rando/alttpr_font.zig), built over the US one.
 fn alttprFont() MemBlk {
-    const us = main_mod.FindInAssetArray(95, 0);
+    const us = base_rom.menuFont();
     const glyphs = util.FindIndexInMemblk(us, 0);
     const widths = util.FindIndexInMemblk(us, 1);
     return rando_font.font(glyphs.ptr.?[0..glyphs.size], widths.ptr.?[0..widths.size]);
@@ -2530,7 +2531,7 @@ fn alttprFont() MemBlk {
 /// merchant's sale, the port's own lines), else the US one.
 fn randoFont(idx: u16) MemBlk {
     if (rando_script.inAlttprFont(idx)) return alttprFont();
-    return main_mod.FindInAssetArray(95, 0);
+    return base_rom.textFont();
 }
 
 fn fontWidths(font: MemBlk) []const u8 {

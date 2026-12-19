@@ -10,6 +10,7 @@ const features = @import("features.zig");
 const preview_boot = @import("preview_boot.zig");
 const main_mod = @import("main.zig");
 const tables = @import("ending_tables.zig");
+const base_rom = @import("base_rom.zig");
 const load_gfx = @import("load_gfx.zig");
 const misc = @import("misc.zig");
 const hud = @import("hud.zig");
@@ -304,7 +305,7 @@ pub export fn Credits_LoadScene_Overworld_PrepGFX() callconv(.c) void {
     vars.hud_palette.* = 1;
     load_gfx.Palette_Load_HUD();
     if (vars.submodule_index.* == 0)
-        load_gfx.TransferFontToVRAM();
+        load_gfx.transferCreditsFont();
     load_gfx.Overworld_LoadPalettesInner();
     Overworld_SetFixedColAndScroll();
     if (loPtr(vars.overworld_screen_index).* >= 128)
@@ -751,10 +752,18 @@ pub export fn Intro_FadeInBg() callconv(.c) void {
             FadeMusicAndResetSRAMMirror();
         } else {
             vars.subsubmodule_index.* -%= 1;
-            if (vars.subsubmodule_index.* == 0)
+            if (vars.subsubmodule_index.* == 0) {
+                if (base_rom.isJapanese()) return Intro_StartAttract();
                 vars.submodule_index.* +%= 1;
+            }
         }
     }
+}
+
+fn Intro_StartAttract() void {
+    vars.main_module_index.* = 20;
+    vars.submodule_index.* = 0;
+    loPtr(vars.link_x_coord).* = 0;
 }
 
 pub export fn Intro_SwordComingDown() callconv(.c) void {
@@ -765,6 +774,8 @@ pub export fn Intro_SwordComingDown() callconv(.c) void {
     vars.subsubmodule_index.* -%= 1;
     if (vars.subsubmodule_index.* == 0) {
         vars.submodule_index.* +%= 1;
+        // Nothing's behind the Japanese logo to fade in.
+        if (base_rom.isJapanese()) return;
         vars.CGWSEL_copy.* = 2;
         vars.CGADSUB_copy.* = 0x22;
         vars.palette_filter_countdown.* = 31;
@@ -778,12 +789,8 @@ pub export fn Intro_WaitPlayer() callconv(.c) void {
     vars.is_nmi_thread_active.* = 0;
     Intro_PeriodicSwordAndIntroFlash();
     vars.subsubmodule_index.* -%= 1;
-    if (vars.subsubmodule_index.* == 0) {
-        vars.submodule_index.* +%= 1;
-        vars.main_module_index.* = 20;
-        vars.submodule_index.* = 0;
-        loPtr(vars.link_x_coord).* = 0;
-    }
+    if (vars.subsubmodule_index.* == 0)
+        Intro_StartAttract();
 }
 
 pub export fn FadeMusicAndResetSRAMMirror() callconv(.c) void {
@@ -1071,7 +1078,7 @@ pub export fn EXIT_0CCA90(k: c_int) callconv(.c) void {
 
 pub export fn InitializeSceneSprite_Copyright(k: c_int) callconv(.c) void {
     const ki: usize = @intCast(k);
-    vars.intro_x_lo[ki] = 76;
+    vars.intro_x_lo[ki] = if (base_rom.isJapanese()) 88 else 76;
     vars.intro_x_hi[ki] = 0;
     vars.intro_y_lo[ki] = 184;
     vars.intro_y_hi[ki] = 0;
@@ -1094,15 +1101,39 @@ pub export fn AnimateSceneSprite_Copyright(k: c_int) callconv(.c) void {
         .{ .x = 88, .y = 0, .charnum = 0x53, .flags = 0x0a, .ext = 0 },
         .{ .x = 96, .y = 0, .charnum = 0x54, .flags = 0x0a, .ext = 0 },
     };
+    // The Japanese game has one year, and once its logo's there, a sign
+    // under it with the rest of its name.
+    const kJapanese_Ents = [10 + 6]IntroSpriteEnt{
+        .{ .x = 0, .y = 0, .charnum = 0x40, .flags = 0x0a, .ext = 0 },
+        .{ .x = 8, .y = 0, .charnum = 0x41, .flags = 0x0a, .ext = 0 },
+        .{ .x = 16, .y = 0, .charnum = 0x42, .flags = 0x0a, .ext = 0 },
+        .{ .x = 24, .y = 0, .charnum = 0x43, .flags = 0x0a, .ext = 0 },
+        .{ .x = 32, .y = 0, .charnum = 0x44, .flags = 0x0a, .ext = 0 },
+        .{ .x = 40, .y = 0, .charnum = 0x50, .flags = 0x0a, .ext = 0 },
+        .{ .x = 48, .y = 0, .charnum = 0x51, .flags = 0x0a, .ext = 0 },
+        .{ .x = 56, .y = 0, .charnum = 0x52, .flags = 0x0a, .ext = 0 },
+        .{ .x = 64, .y = 0, .charnum = 0x53, .flags = 0x0a, .ext = 0 },
+        .{ .x = 72, .y = 0, .charnum = 0x54, .flags = 0x0a, .ext = 0 },
+        .{ .x = 40, .y = -58, .charnum = 0x46, .flags = 0x0c, .ext = 2 },
+        .{ .x = 56, .y = -58, .charnum = 0x48, .flags = 0x0c, .ext = 2 },
+        .{ .x = 72, .y = -58, .charnum = 0x4a, .flags = 0x0c, .ext = 2 },
+        .{ .x = 88, .y = -58, .charnum = 0x4c, .flags = 0x0c, .ext = 2 },
+        .{ .x = 104, .y = -58, .charnum = 0x4e, .flags = 0x0c, .ext = 2 },
+        .{ .x = 120, .y = -58, .charnum = 0x60, .flags = 0x0c, .ext = 2 },
+    };
+    if (base_rom.isJapanese()) {
+        const sign = vars.main_module_index.* == 0 and vars.submodule_index.* >= 7;
+        return AnimateSceneSprite_AddObjectsToOamBuffer(k, &kJapanese_Ents, if (sign) 16 else 10);
+    }
     AnimateSceneSprite_AddObjectsToOamBuffer(k, &kIntroSprite2_Ents, 13);
 }
 
 pub export fn InitializeSceneSprite_Sparkle(k: c_int) callconv(.c) void {
     const ki: usize = @intCast(k);
     const j = vars.intro_frame_ctr.* >> 5 & 3;
-    vars.intro_x_lo[ki] = tables.kIntroSprite3_X[j];
+    vars.intro_x_lo[ki] = (if (base_rom.isJapanese()) tables.kIntroSprite3_X_Japanese else tables.kIntroSprite3_X)[j];
     vars.intro_x_hi[ki] = 0;
-    vars.intro_y_lo[ki] = tables.kIntroSprite3_Y[j];
+    vars.intro_y_lo[ki] = (if (base_rom.isJapanese()) tables.kIntroSprite3_Y_Japanese else tables.kIntroSprite3_Y)[j];
     vars.intro_y_hi[ki] = 0;
     vars.intro_sprite_isinited[ki] +%= 1;
 }
@@ -1120,8 +1151,8 @@ pub export fn AnimateSceneSprite_Sparkle(k: c_int) callconv(.c) void {
 
     vars.intro_sprite_state[ki] = tables.kIntroSprite3_State[vars.intro_frame_ctr.* >> 2 & 7];
     const j = vars.intro_frame_ctr.* >> 5 & 3;
-    vars.intro_x_lo[ki] = tables.kIntroSprite3_X[j];
-    vars.intro_y_lo[ki] = tables.kIntroSprite3_Y[j];
+    vars.intro_x_lo[ki] = (if (base_rom.isJapanese()) tables.kIntroSprite3_X_Japanese else tables.kIntroSprite3_X)[j];
+    vars.intro_y_lo[ki] = (if (base_rom.isJapanese()) tables.kIntroSprite3_Y_Japanese else tables.kIntroSprite3_Y)[j];
 }
 
 pub export fn AnimateSceneSprite_AddObjectsToOamBuffer(k: c_int, src_in: [*]const IntroSpriteEnt, num_in: c_int) callconv(.c) void {
@@ -1370,6 +1401,8 @@ pub export fn Intro_SetupSwordAndIntroFlash() callconv(.c) void {
 }
 
 pub export fn Intro_PeriodicSwordAndIntroFlash() callconv(.c) void {
+    // The Japanese game's title has no sword.
+    if (base_rom.isJapanese()) return load_gfx.SetBackdropcolorBlack();
     if (intro_sword_18.* != 0)
         intro_sword_18.* -%= 1;
     load_gfx.SetBackdropcolorBlack();
@@ -2473,7 +2506,7 @@ pub export fn Credits_HandleCameraScrollControl() callconv(.c) void {
 pub export fn EndSequence_32() callconv(.c) void {
     load_gfx.EnableForceBlank();
     load_gfx.EraseTileMaps_triforce();
-    load_gfx.TransferFontToVRAM();
+    load_gfx.transferCreditsFont();
     Credits_LoadCoolBackground();
     Credits_InitializePolyhedral();
     vars.INIDISP_copy.* = 128;
@@ -2579,7 +2612,10 @@ pub export fn Credits_AddNextAttribution() callconv(.c) void {
     dst[2] = kEnding_MapData()[159];
     dst += 3;
 
-    if (vars.R18.* < 394) {
+    // The Japanese credits are two lines shorter, all of them before the first
+    // count of deaths.
+    const gone: u16 = if (base_rom.isJapanese()) 2 else 0;
+    if (vars.R18.* < 394 - gone) {
         var src = kEnding_Credits_Text() + kEnding_Credits_Offs()[vars.R18.*];
         if (src[0] != 0xff) {
             dst[0] = swap16(vars.R16.* +% src[0]);
@@ -2600,9 +2636,9 @@ pub export fn Credits_AddNextAttribution() callconv(.c) void {
         }
 
         if (ending_which_dung.* & 1 != 0 or
-            vars.R18.* *% 2 == tables.kEnding_Digits_ScrollY[ending_which_dung.* >> 1])
+            (vars.R18.* +% gone) *% 2 == tables.kEnding_Digits_ScrollY[ending_which_dung.* >> 1])
         {
-            const t = tables.kEnding_Credits_DigitChar[ending_which_dung.* & 1];
+            const t = (if (base_rom.isJapanese()) tables.kEnding_Credits_DigitChar_Japanese else tables.kEnding_Credits_DigitChar)[ending_which_dung.* & 1];
             std.mem.writeInt(u16, g_ram[0xce..0xd0], t, .little);
 
             dst[0] = swap16(vars.R16.* +% 0x19);

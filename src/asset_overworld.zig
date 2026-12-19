@@ -16,13 +16,23 @@
 const std = @import("std");
 const rom_mod = @import("rom.zig");
 const pack = @import("asset_pack.zig");
+const japanese = @import("asset_japanese.zig");
 
 const Rom = rom_mod.Rom;
 
 /// An area is a "head" if it is the top left screen of its area, or is one of
 /// the special areas from 128 up. Only heads carry data.
 fn isAreaHead(rom: Rom, i: u32) bool {
-    return i >= 128 or rom.getByte(0x82a5ec + (i & 63)) == (i & 63);
+    return i >= 128 or rom.getByte(rom.at(0x82a5ec) + (i & 63)) == (i & 63);
+}
+
+/// What plays in area `i`: the track, and the ambient sound over it in the
+/// high nibble. A light world area has one for each of the four stages of the
+/// story.
+fn areaMusic(rom: Rom, i: u32, stage: usize) u8 {
+    if (rom.language == .ja) return japanese.areaMusic(i, stage);
+    if (i >= 64) return rom.getByte(0x82c403 + i - 64);
+    return rom.getByte(0x82c303 + i + @as(u32, @intCast(stage)) * 64);
 }
 
 fn getInt8(rom: Rom, ea: u32) i8 {
@@ -80,13 +90,13 @@ const Travel = struct {
 };
 
 fn readTravel(rom: Rom, i: u32) Travel {
-    const screen_index = rom.getWord(0x82eae5 + i * 2);
+    const screen_index = rom.getWord(rom.at(0x82eae5) + i * 2);
     const base_x: i32 = @as(i32, screen_index & 7) << 9;
     const base_y: i32 = @as(i32, screen_index & 56) << 6;
-    const load = rom.getWord(0x82eb07 + i * 2);
+    const load = rom.getWord(rom.at(0x82eb07) + i * 2);
     const scroll = [2]i32{
-        @as(i32, rom.getWord(0x82eb4b + i * 2)) - base_x,
-        @as(i32, rom.getWord(0x82eb29 + i * 2)) - base_y,
+        @as(i32, rom.getWord(rom.at(0x82eb4b) + i * 2)) - base_x,
+        @as(i32, rom.getWord(rom.at(0x82eb29) + i * 2)) - base_y,
     };
     return .{
         .area = screen_index,
@@ -97,11 +107,11 @@ fn readTravel(rom: Rom, i: u32) Travel {
             (@as(i32, load >> 7) - (scroll[1] >> 4)) & 0x3f,
         },
         .scroll = scroll,
-        .pos = .{ @as(i32, rom.getWord(0x82eb8f + i * 2)) - base_x, @as(i32, rom.getWord(0x82eb6d + i * 2)) - base_y },
-        .camera = .{ @as(i32, rom.getWord(0x82ebd3 + i * 2)) - base_x, @as(i32, rom.getWord(0x82ebb1 + i * 2)) - base_y },
-        .unk = .{ getInt8(rom, 0x82ebf5 + i * 2), getInt8(rom, 0x82ec17 + i * 2) },
+        .pos = .{ @as(i32, rom.getWord(rom.at(0x82eb8f) + i * 2)) - base_x, @as(i32, rom.getWord(rom.at(0x82eb6d) + i * 2)) - base_y },
+        .camera = .{ @as(i32, rom.getWord(rom.at(0x82ebd3) + i * 2)) - base_x, @as(i32, rom.getWord(rom.at(0x82ebb1) + i * 2)) - base_y },
+        .unk = .{ getInt8(rom, rom.at(0x82ebf5) + i * 2), getInt8(rom, rom.at(0x82ec17) + i * 2) },
         .bird_travel_id = if (i < 9) i else null,
-        .whirlpool_src_area = if (i < 9) 0 else rom.getWord(0x82ecf8 + (i - 9) * 2),
+        .whirlpool_src_area = if (i < 9) 0 else rom.getWord(rom.at(0x82ecf8) + (i - 9) * 2),
     };
 }
 
@@ -119,28 +129,28 @@ const Exit = struct {
 };
 
 fn readExit(rom: Rom, i: u32) Exit {
-    const screen_index = rom.getByte(0x82de28 + i);
+    const screen_index = rom.getByte(rom.at(0x82de28) + i);
     const base_x: i32 = @as(i32, screen_index & 7) << 9;
     const base_y: i32 = @as(i32, screen_index & 56) << 6;
-    const load = rom.getWord(0x82de77 + i * 2);
+    const load = rom.getWord(rom.at(0x82de77) + i * 2);
     const scroll = [2]i32{
-        @as(i32, rom.getWord(0x82dfb3 + i * 2)) - base_x,
-        @as(i32, rom.getWord(0x82df15 + i * 2)) - base_y,
+        @as(i32, rom.getWord(rom.at(0x82dfb3) + i * 2)) - base_x,
+        @as(i32, rom.getWord(rom.at(0x82df15) + i * 2)) - base_y,
     };
     return .{
         .index = i,
         .screen_index = screen_index,
-        .room = rom.getWord(0x82dd8a + i * 2),
+        .room = rom.getWord(rom.at(0x82dd8a) + i * 2),
         .scroll = scroll,
-        .pos = .{ @as(i32, rom.getWord(0x82e0ef + i * 2)) - base_x, @as(i32, rom.getWord(0x82e051 + i * 2)) - base_y },
-        .camera = .{ @as(i32, rom.getWord(0x82e22b + i * 2)) - base_x, @as(i32, rom.getWord(0x82e18d + i * 2)) - base_y },
+        .pos = .{ @as(i32, rom.getWord(rom.at(0x82e0ef) + i * 2)) - base_x, @as(i32, rom.getWord(rom.at(0x82e051) + i * 2)) - base_y },
+        .camera = .{ @as(i32, rom.getWord(rom.at(0x82e22b) + i * 2)) - base_x, @as(i32, rom.getWord(rom.at(0x82e18d) + i * 2)) - base_y },
         .load_xy = .{
             (@as(i32, load >> 1) - (scroll[0] >> 4)) & 0x3f,
             (@as(i32, load >> 7) - (scroll[1] >> 4)) & 0x3f,
         },
-        .unk = .{ getInt8(rom, 0x82e2c9 + i), getInt8(rom, 0x82e318 + i) },
-        .ndoor = rom.getWord(0x82e367 + i * 2),
-        .fdoor = rom.getWord(0x82e405 + i * 2),
+        .unk = .{ getInt8(rom, rom.at(0x82e2c9) + i), getInt8(rom, rom.at(0x82e318) + i) },
+        .ndoor = rom.getWord(rom.at(0x82e367) + i * 2),
+        .fdoor = rom.getWord(rom.at(0x82e405) + i * 2),
     };
 }
 
@@ -157,7 +167,7 @@ pub const Built = struct {
 
 /// Builds every overworld table, in the order compile_resources emits them.
 pub fn build(alloc: std.mem.Allocator, rom: Rom) !Built {
-    const is_small = try rom.getBytes(alloc, 0x82f88d, 192);
+    const is_small = try rom.getBytes(alloc, rom.at(0x82f88d), 192);
     defer alloc.free(is_small);
 
     var heads: [160]bool = @splat(false);
@@ -175,20 +185,18 @@ pub fn build(alloc: std.mem.Allocator, rom: Rom) !Built {
         if (!heads[ai]) continue;
 
         map_is_small.v[ai] = if (is_small[ai] != 0) 1 else 0;
-        if (i < 128) aux_tile.write(is_small, i, ai, rom.getByte(0x80fc9c + i));
-        if (i < 136) bg_palettes.write(is_small, i, ai, rom.getByte(0x80fd1c + i));
-        if (i < 128) sign_text.write(is_small, i, ai, rom.getWord(0x87f51d + i * 2));
+        if (i < 128) aux_tile.write(is_small, i, ai, rom.getByte(rom.at(0x80fc9c) + i));
+        if (i < 136) bg_palettes.write(is_small, i, ai, rom.getByte(rom.at(0x80fd1c) + i));
+        if (i < 128) sign_text.write(is_small, i, ai, japanese.usMessage(rom, rom.getWord(rom.at(0x87f51d) + i * 2)));
 
         // The music byte holds the track in the low nibble and the ambient
         // sound in the high one; the old Python splits it into names and joins
         // them again, which puts the byte back exactly as it was.
         if (i < 64) {
-            music_sets.write(is_small, i, ai, rom.getByte(0x82c303 + i));
-            music_sets.write(is_small, i, ai + 64, rom.getByte(0x82c303 + i + 64));
-            music_sets.write(is_small, i, ai + 128, rom.getByte(0x82c303 + i + 128));
-            music_sets.write(is_small, i, ai + 192, rom.getByte(0x82c303 + i + 192));
+            for (0..4) |stage|
+                music_sets.write(is_small, i, ai + stage * 64, areaMusic(rom, i, stage));
         } else if (i < 64 + 96) {
-            music_sets2.write(is_small, i, ai - 64, rom.getByte(0x82c403 + i - 64));
+            music_sets2.write(is_small, i, ai - 64, areaMusic(rom, i, 0));
         }
     }
 
@@ -243,26 +251,26 @@ pub fn build(alloc: std.mem.Allocator, rom: Rom) !Built {
     var ent_id = Arr(u8, 129){};
     for (0..129) |ei| {
         const i: u32 = @intCast(ei);
-        const area = rom.getWord(0x9bb96f + i * 2);
-        const pos = rom.getWord(0x9bba71 + i * 2);
+        const area = rom.getWord(rom.at(0x9bb96f) + i * 2);
+        const pos = rom.getWord(rom.at(0x9bba71) + i * 2);
         const x: u16 = (pos >> 1) & 0x3f;
         const y: u16 = (pos >> 7) & 0x3f;
         ent_area.v[ei] = area;
         ent_pos.v[ei] = (x << 1) | (y << 7);
-        ent_id.v[ei] = rom.getByte(0x9bbb73 + i);
+        ent_id.v[ei] = rom.getByte(rom.at(0x9bbb73) + i);
     }
 
     const Hole = struct { entrance: u8, pos: u16, area: u16 };
     var holes: [19]Hole = undefined;
     for (0..19) |hi| {
         const i: u32 = @intCast(hi);
-        const pos = rom.getWord(0x9bb800 + i * 2) +% 0x400;
+        const pos = rom.getWord(rom.at(0x9bb800) + i * 2) +% 0x400;
         const x: u16 = (pos >> 1) & 0x3f;
         const y: u16 = (pos >> 7) & 0x3f;
         holes[hi] = .{
-            .entrance = rom.getByte(0x9bb84c + i),
+            .entrance = rom.getByte(rom.at(0x9bb84c) + i),
             .pos = (x << 1) | ((y -% 8) & 0x3f) << 7,
-            .area = rom.getWord(0x9bb826 + i * 2),
+            .area = rom.getWord(rom.at(0x9bb826) + i * 2),
         };
     }
     // Python sorts the (entrance, pos, area) tuples before laying them out.
@@ -349,20 +357,20 @@ pub fn build(alloc: std.mem.Allocator, rom: Rom) !Built {
             if (e.room >= 0x180 and e.room < 0x190) {
                 const k: u32 = e.room - 0x180;
                 const s = k;
-                sp_dir.v[s] = (rom.getByte(0x82e801 + k) >> 1) * 2;
-                sp_sprgfx.v[s] = rom.getByte(0x82e811 + k);
-                sp_auxgfx.v[s] = rom.getByte(0x82e821 + k);
-                sp_palbg.v[s] = rom.getByte(0x82e831 + k);
-                sp_palspr.v[s] = rom.getByte(0x82e841 + k);
-                sp_top.v[s] = rom.getWord(0x82e6e1 + k * 2);
-                sp_bottom.v[s] = rom.getWord(0x82e701 + k * 2);
-                sp_left.v[s] = rom.getWord(0x82e721 + k * 2);
-                sp_right.v[s] = rom.getWord(0x82e741 + k * 2);
-                sp_edge.v[s] = rom.getWord(0x82e7e1 + k * 2);
-                sp_tab4.v[s] = getInt16(rom, 0x82e761 + k * 2);
-                sp_tab5.v[s] = getInt16(rom, 0x82e7a1 + k * 2);
-                sp_tab6.v[s] = getInt16(rom, 0x82e781 + k * 2);
-                sp_tab7.v[s] = getInt16(rom, 0x82e7c1 + k * 2);
+                sp_dir.v[s] = (rom.getByte(rom.at(0x82e801) + k) >> 1) * 2;
+                sp_sprgfx.v[s] = rom.getByte(rom.at(0x82e811) + k);
+                sp_auxgfx.v[s] = rom.getByte(rom.at(0x82e821) + k);
+                sp_palbg.v[s] = rom.getByte(rom.at(0x82e831) + k);
+                sp_palspr.v[s] = rom.getByte(rom.at(0x82e841) + k);
+                sp_top.v[s] = rom.getWord(rom.at(0x82e6e1) + k * 2);
+                sp_bottom.v[s] = rom.getWord(rom.at(0x82e701) + k * 2);
+                sp_left.v[s] = rom.getWord(rom.at(0x82e721) + k * 2);
+                sp_right.v[s] = rom.getWord(rom.at(0x82e741) + k * 2);
+                sp_edge.v[s] = rom.getWord(rom.at(0x82e7e1) + k * 2);
+                sp_tab4.v[s] = getInt16(rom, rom.at(0x82e761) + k * 2);
+                sp_tab5.v[s] = getInt16(rom, rom.at(0x82e7a1) + k * 2);
+                sp_tab6.v[s] = getInt16(rom, rom.at(0x82e781) + k * 2);
+                sp_tab7.v[s] = getInt16(rom, rom.at(0x82e7c1) + k * 2);
             }
         }
     }
@@ -377,7 +385,7 @@ pub fn build(alloc: std.mem.Allocator, rom: Rom) !Built {
     for (0..160) |ai| {
         if (!heads[ai] or ai >= 128) continue;
         const i: u32 = @intCast(ai);
-        var ea: u32 = 0x9b0000 | @as(u32, rom.getWord(0x9bc2f9 + i * 2));
+        var ea: u32 = 0x9b0000 | @as(u32, rom.getWord(rom.at(0x9bc2f9) + i * 2));
         if (rom.getWord(ea) == 0xffff) continue;
 
         secrets_offs.write(is_small, i, ai, @intCast(secrets.items.len));
@@ -435,8 +443,8 @@ pub fn build(alloc: std.mem.Allocator, rom: Rom) !Built {
 
             if (i < 128) {
                 const key = (i & 63) + pass.info_stage * 64;
-                sprite_gfx.write(is_small, i, key, rom.getByte(0x80fa41 + key));
-                sprite_pals.write(is_small, i, key, rom.getByte(0x80fb41 + key));
+                sprite_gfx.write(is_small, i, key, rom.getByte(rom.at(0x80fa41) + key));
+                sprite_pals.write(is_small, i, key, rom.getByte(rom.at(0x80fb41) + key));
             }
 
             var ea: u32 = 0x890000 + @as(u32, rom.getWord(pass.base + i * 2));

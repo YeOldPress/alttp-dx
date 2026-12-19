@@ -10,8 +10,8 @@ pub const Language = enum { us, de, fr, fr_c, en, es, pl, pt, redux, nl, sv, ja 
 
 const KnownRom = struct { sha1: *const [40]u8, lang: Language, name: []const u8 };
 
-/// The ROMs the tools know. Only `us` can build the assets; the rest supply
-/// their dialogue and font as extra languages.
+/// The ROMs the tools know. `us` and `ja` can build the assets; the rest
+/// supply their dialogue and font as extra languages.
 pub const kKnownRoms = [_]KnownRom{
     .{ .sha1 = "6D4F10A8B10E10DBE624CB23CF03B88BB8252973", .lang = .us, .name = "Legend of Zelda, The - A Link to the Past (USA)" },
     .{ .sha1 = "2E62494967FB0AFDF5DA1635607F9641DF7C6559", .lang = .de, .name = "Legend of Zelda, The - A Link to the Past (Germany)" },
@@ -26,6 +26,41 @@ pub const kKnownRoms = [_]KnownRom{
     .{ .sha1 = "FA8ADFDBA2697C9A54D583A1284A22AC764C7637", .lang = .nl, .name = "Dutch - https://www.romhacking.net/translations/1124/" },
     .{ .sha1 = "43CD3438469B2C3FE879EA2F410B3EF3CB3F1CA4", .lang = .sv, .name = "Swedish - https://www.romhacking.net/translations/982/" },
     .{ .sha1 = "E7E852F0159CE612E3911164878A9B08B3CB9060", .lang = .ja, .name = "Zelda no Densetsu - Kamigami no Triforce (Japan)" },
+};
+
+const Moved = struct { us: u32, ja: u32 };
+
+/// Where the Japanese game's tables are, by where the US game's are, in
+/// order. Each covers the rest of its bank, or up to the next one. Banks that
+/// aren't here are laid out alike in both.
+const kJapaneseMoves = [_]Moved{
+    .{ .us = 0x018000, .ja = 0x017ffe },
+    .{ .us = 0x02a5ec, .ja = 0x02a4e3 },
+    .{ .us = 0x02c813, .ja = 0x02c577 },
+    .{ .us = 0x038000, .ja = 0x038000 },
+    .{ .us = 0x03b400, .ja = 0x03b3c0 },
+    .{ .us = 0x03e800, .ja = 0x04fce0 },
+    .{ .us = 0x048000, .ja = 0x048000 },
+    .{ .us = 0x04b400, .ja = 0x04b3c0 },
+    .{ .us = 0x04ecc0, .ja = 0x04e9a0 },
+    .{ .us = 0x07f51d, .ja = 0x07f4f7 },
+    .{ .us = 0x0ac727, .ja = 0x0ac739 },
+    .{ .us = 0x0af605, .ja = 0x0af615 },
+    .{ .us = 0x0cdd6d, .ja = 0x0cdcc7 },
+    .{ .us = 0x0ce2a8, .ja = 0x0cdde8 },
+    .{ .us = 0x0ce456, .ja = 0x0cdffe },
+    .{ .us = 0x0ce63c, .ja = 0x0ce224 },
+    .{ .us = 0x0ce7bf, .ja = 0x0ce415 },
+    .{ .us = 0x0e9000, .ja = 0x0ff780 },
+    .{ .us = 0x0e902a, .ja = 0x0ff92a },
+    .{ .us = 0x0e9459, .ja = 0x0ffd94 },
+    .{ .us = 0x0ead25, .ja = 0x0ed755 },
+    .{ .us = 0x0eb038, .ja = 0x0eda68 },
+    .{ .us = 0x0eb178, .ja = 0x0edba8 },
+    .{ .us = 0x0eb93d, .ja = 0x0ee319 },
+    .{ .us = 0x0ebf4c, .ja = 0x0ee924 },
+    .{ .us = 0x0ec2e1, .ja = 0x0eecc0 },
+    .{ .us = 0x0eda9c, .ja = 0x18bd5c },
 };
 
 pub const Rom = struct {
@@ -79,6 +114,25 @@ pub const Rom = struct {
     fn offsetOf(ea: u32) usize {
         std.debug.assert(ea & 0x8000 != 0);
         return (((ea >> 16) & 0x7f) * 0x8000) + (ea & 0x7fff);
+    }
+
+    /// Whether a whole asset file can be built from this ROM.
+    pub fn buildsAssets(self: Rom) bool {
+        return self.language == .us or self.language == .ja;
+    }
+
+    /// Where this ROM keeps the table the US one has at `us`. The builders
+    /// name every table by its US address. Addresses read out of a table are
+    /// this ROM's own already, so they don't come through here.
+    pub fn at(self: Rom, us: u32) u32 {
+        if (self.language != .ja) return us;
+        const ea = us & 0x7fffff;
+        var moved: ?Moved = null;
+        for (kJapaneseMoves) |m| {
+            if (m.us <= ea) moved = m;
+        }
+        const m = moved orelse return us;
+        return if (m.us >> 16 == ea >> 16) m.ja + (ea - m.us) else us;
     }
 
     pub fn getByte(self: Rom, ea: u32) u8 {

@@ -11,6 +11,7 @@
 const std = @import("std");
 const vars = @import("variables.zig");
 const gfx = @import("game_gfx.zig");
+const base_rom = @import("base_rom.zig");
 
 /// A stroke of the T at the end of "PAST" that runs the letters' full height,
 /// outline to outline: its colors are the ones the DX is drawn in.
@@ -110,7 +111,8 @@ fn brightness(rgb: u32) u32 {
 }
 
 pub fn drawOver(pixels: [*]u8, pitch: usize, width: usize, height: usize, scale: usize) void {
-    g_shown = titleShowing();
+    // There's no such subtitle under the Japanese game's logo.
+    g_shown = titleShowing() and !base_rom.isJapanese();
     if (!g_shown) return;
     const cv = gfx.Canvas{ .pixels = pixels, .pitch = pitch, .width = width, .height = height, .scale = scale };
 

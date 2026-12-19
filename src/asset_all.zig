@@ -11,6 +11,7 @@ const build_mod = @import("asset_build.zig");
 const overworld = @import("asset_overworld.zig");
 const dungeon = @import("asset_dungeon.zig");
 const dialogue = @import("asset_dialogue.zig");
+const japanese = @import("asset_japanese.zig");
 const music = @import("asset_music.zig");
 pub const import_mod = @import("asset_import.zig");
 
@@ -141,7 +142,7 @@ fn addDungeonRoomsFromRom(b: *Builder, alloc: std.mem.Allocator, rom: Rom) !void
     try b.add("kDungeonPitsHurtPlayer", .uint16, try dungeon.buildPitsHurtPlayer(alloc, rom));
 
     try b.addMany("kEntranceData_", &kEntranceFields);
-    try b.add("kEntranceData_doorSettings", .uint16, try build_mod.buildDoorSettings(alloc, rom, 0x82d724, 133));
+    try b.add("kEntranceData_doorSettings", .uint16, try build_mod.buildDoorSettings(alloc, rom, rom.at(0x82d724), 133));
     try b.addMisc("kEntranceData_musicTrack");
 
     try b.addMany("kStartingPoint_", kEntranceFields[0..11]);
@@ -149,7 +150,7 @@ fn addDungeonRoomsFromRom(b: *Builder, alloc: std.mem.Allocator, rom: Rom) !void
     // zeros in its place.
     try b.add("kStartingPoint_doorwayOrientation", .uint8, try alloc.dupe(u8, &@as([7]u8, @splat(0))));
     try b.addMany("kStartingPoint_", kEntranceFields[12..]);
-    try b.add("kStartingPoint_doorSettings", .uint16, try build_mod.buildDoorSettings(alloc, rom, 0x82dc32, 7));
+    try b.add("kStartingPoint_doorSettings", .uint16, try build_mod.buildDoorSettings(alloc, rom, rom.at(0x82dc32), 7));
     try b.add("kStartingPoint_entrance", .uint8, try build_mod.buildStartingPointEntrance(alloc, rom));
     try b.addMisc("kStartingPoint_musicTrack");
 
@@ -189,17 +190,19 @@ fn addMiscAndOverworld(b: *Builder, alloc: std.mem.Allocator, rom: Rom, files: ?
         const rom_font = try dialogue.romFont(alloc, rom);
         defer alloc.free(rom_font.tiles);
         defer alloc.free(rom_font.widths);
-        var us = dialogue.Input{ .lang = .us, .texts = @ptrCast(rom_texts.items), .font_tiles = rom_font.tiles, .font_widths = rom_font.widths };
+        var first = dialogue.Input{ .lang = rom.language orelse .us, .texts = @ptrCast(rom_texts.items), .font_tiles = rom_font.tiles, .font_widths = rom_font.widths };
         if (files) |f| {
-            us.texts = f.dialogue;
+            first.texts = f.dialogue;
             if (f.font) |font| {
-                us.font_tiles = font.tiles;
-                us.font_widths = font.widths;
+                first.font_tiles = font.tiles;
+                first.font_widths = font.widths;
             }
         }
+        if (rom.language == .ja) first.menu_font = try japanese.menuFont(alloc, rom, first.font_tiles);
+        defer if (first.menu_font) |m| alloc.free(m);
         const list = try alloc.alloc(dialogue.Input, 1 + languages.len);
         defer alloc.free(list);
-        list[0] = us;
+        list[0] = first;
         @memcpy(list[1..], languages);
         var diag = dialogue.Diag{};
         var built = dialogue.buildLanguages(alloc, list, &diag) catch |e| switch (e) {
@@ -261,6 +264,17 @@ const fileio = @import("fileio.zig");
 /// from the old Python tool's output and does not change.
 pub const kReferenceDigest = "0fe2e4bd75d70f06fb9a74cd3a9cb336c838149b831b56e8792114a89292c793";
 
+/// The same for the file built from the Japanese ROM, as this tool builds it.
+/// Nothing else has ever built one, so it's only here to tell a standard file
+/// from a mod, and changes when what goes in that file does.
+pub const kJapaneseDigest = "673df5b0ee527fb245edfacff947ef68b296879dc0cd02adb4ad1ebd2a14f01f";
+
+/// Whether a file with this digest is what this version builds from a ROM
+/// alone, as against a mod or extra languages.
+pub fn isStandard(hex: *const [64]u8) bool {
+    return std.mem.eql(u8, hex, kReferenceDigest) or std.mem.eql(u8, hex, kJapaneseDigest);
+}
+
 test "the whole asset file matches the digest of the Python tool's output" {
     const alloc = testing.allocator;
     if (!fileio.exists("zelda3.sfc")) return error.SkipZigTest;
@@ -280,6 +294,20 @@ test "the whole asset file matches the digest of the Python tool's output" {
         _ = std.fmt.bufPrint(hex[i * 2 ..][0..2], "{x:0>2}", .{byte}) catch unreachable;
     }
     try testing.expectEqualStrings(kReferenceDigest, &hex);
+}
+
+test "the Japanese ROM builds the standard Japanese file" {
+    const alloc = testing.allocator;
+    const path = "Zelda no Densetsu - Kamigami no Triforce (Japan).sfc";
+    if (!fileio.exists(path)) return error.SkipZigTest;
+    var rom = try Rom.load(alloc, path);
+    defer rom.deinit();
+    const got = try buildFile(alloc, rom);
+    defer alloc.free(got);
+    try testing.expect(@import("asset_pack.zig").loadsInGame(got));
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(got, &digest, .{});
+    try testing.expectEqualStrings(kJapaneseDigest, &std.fmt.bytesToHex(digest, .lower));
 }
 
 test "the whole asset file is rebuilt byte for byte" {

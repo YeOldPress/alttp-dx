@@ -7,6 +7,8 @@ const vars = @import("variables.zig");
 const features = @import("features.zig");
 const rtl = @import("zelda_rtl_types.zig");
 const t = @import("hud_tables.zig");
+const base_rom = @import("base_rom.zig");
+const ItemText = @import("asset_japanese.zig").ItemText;
 const rando_game = @import("rando/game.zig");
 const rando_minigames = @import("rando/minigames.zig");
 const rando_dungeon_items = @import("rando/dungeon_items.zig");
@@ -19,6 +21,24 @@ const g_zenv = &rtl.g_zenv;
 
 // messaging.c
 extern fn DisplaySelectMenu() void;
+
+/// The item menu's words: the US game's, or the Japanese ROM's when the
+/// game runs from that.
+fn itemWords() *align(1) const ItemText {
+    return base_rom.itemText() orelse &kUsItemText;
+}
+
+const kUsItemText = ItemText{
+    .items = t.kHudItemText,
+    .bottles = t.kHudBottlesItemText,
+    .mushroom = t.kHudMushroomItemText,
+    .flute = t.kHudFluteItemText,
+    .mirror = t.kHudMirrorItemText,
+    .bow = t.kHudBowItemText,
+    .gloves = t.kHudGlovesText,
+    .ability = t.kHudAbilityText,
+    .not_assigned = t.kNotAssignedItemText,
+};
 
 const kNewStyleInventory = false;
 const kHudItemCount: u8 = if (kNewStyleInventory) 24 else 20;
@@ -864,7 +884,7 @@ fn Hud_DrawItem(dst: *align(1) u16, src: *const ItemBoxGfx) void { // new
     p[33] = src.v[3];
 }
 
-fn Hud_DrawNxN(dst: *align(1) u16, src: []const u16, w: usize, h: usize) void { // new
+fn Hud_DrawNxN(dst: *align(1) u16, src: []align(1) const u16, w: usize, h: usize) void { // new
     var p: [*]align(1) u16 = @ptrCast(dst);
     var s: usize = 0;
     for (0..h) |_| {
@@ -1099,6 +1119,7 @@ pub export fn Hud_DrawYButtonItems() callconv(.c) void { // 8de3d9
 
 pub export fn Hud_DrawAbilityBox() callconv(.c) void { // 8de6b6
     const dst = uvram();
+    const words = itemWords();
     const x: i32 = if (kNewStyleInventory) 0 else 1;
 
     Hud_DrawBox(dst, x, 21, 19, 29, 1);
@@ -1115,7 +1136,7 @@ pub export fn Hud_DrawAbilityBox() callconv(.c) void { // 8de6b6
             if (flags & 0x80 != 0)
                 Hud_DrawNxN(
                     at(dst, HUDXY(4 + @as(i32, @intCast(j)) * 5, 22 + @as(i32, @intCast(i)) * 2)),
-                    t.kHudAbilityText[i * 40 + j * 10 ..],
+                    words.ability[i * 40 + j * 10 ..],
                     5,
                     2,
                 );
@@ -1150,7 +1171,7 @@ pub export fn Hud_DrawAbilityBox() callconv(.c) void { // 8de6b6
     if (vars.link_item_gloves.* != 0)
         Hud_DrawNxN(
             at(dst, HUDXY(4, 22)),
-            t.kHudGlovesText[@as(usize, @intFromBool(vars.link_item_gloves.* != 1)) * 10 ..],
+            words.gloves[@as(usize, @intFromBool(vars.link_item_gloves.* != 1)) * 10 ..],
             5,
             2,
         );
@@ -1207,28 +1228,29 @@ pub export fn Hud_DrawSelectedYButtonItem() callconv(.c) void { // 8deb3a
             Hud_DrawFlashingCircle(@ptrCast(p), t.kSwitchLR_palettes[@intCast(btn_index)]);
     }
 
-    const src_p: []const u16 = blk: {
+    const words = itemWords();
+    const src_p: []align(1) const u16 = blk: {
         if (item == kHudItem_BottleOld and !kNewStyleInventory and vars.link_item_bottle_index.* != 0)
-            break :blk t.kHudBottlesItemText[
+            break :blk words.bottles[
                 @as(usize, vars.link_bottle_info[vars.link_item_bottle_index.* - 1] - 1) * 16 ..
             ];
         if (item == 5 and vars.link_item_mushroom.* != 1)
-            break :blk t.kHudMushroomItemText[@as(usize, vars.link_item_mushroom.* - 2) * 16 ..];
+            break :blk words.mushroom[@as(usize, vars.link_item_mushroom.* - 2) * 16 ..];
         if (item == 20 and vars.link_item_mirror.* != 1)
-            break :blk t.kHudMirrorItemText[@as(usize, vars.link_item_mirror.* - 2) * 16 ..];
+            break :blk words.mirror[@as(usize, vars.link_item_mirror.* - 2) * 16 ..];
         if (item == 13 and vars.link_item_flute.* != 1)
-            break :blk t.kHudFluteItemText[@as(usize, vars.link_item_flute.* - 2) * 16 ..];
+            break :blk words.flute[@as(usize, vars.link_item_flute.* - 2) * 16 ..];
         if (item == 1 and vars.link_item_bow.* != 1)
-            break :blk t.kHudBowItemText[@as(usize, vars.link_item_bow.* - 2) * 16 ..];
+            break :blk words.bow[@as(usize, vars.link_item_bow.* - 2) * 16 ..];
         if (item >= kHudItem_Bottle1 and item <= kHudItem_Bottle4)
-            break :blk t.kHudBottlesItemText[
+            break :blk words.bottles[
                 @as(usize, vars.link_bottle_info[@intCast(item - kHudItem_Bottle1)] - 1) * 16 ..
             ];
         if (item == kHudItem_Shovel)
-            break :blk t.kHudItemText[(13 - 1) * 16 ..];
+            break :blk words.items[(13 - 1) * 16 ..];
         if (item == 0)
-            break :blk if (btn_index != 0) t.kNotAssignedItemText[0..] else t.kHudItemText[(20 - 1) * 16 ..];
-        break :blk t.kHudItemText[@as(usize, @intCast(item - 1)) * 16 ..];
+            break :blk if (btn_index != 0) words.not_assigned[0..] else words.items[(20 - 1) * 16 ..];
+        break :blk words.items[@as(usize, @intCast(item - 1)) * 16 ..];
     };
     Hud_DrawNxN(at(dst_box, HUDXY(22, 8)), src_p, 8, 2);
 }

@@ -22,6 +22,15 @@ pub const kIntroSprite3_Y = [4]u8{
     124, 84, 124, 87,
 };
 
+/// The same places on the Japanese game's logo.
+pub const kIntroSprite3_X_Japanese = [4]u8{
+    0xd0, 0x98, 0x6e, 0x2a,
+};
+
+pub const kIntroSprite3_Y_Japanese = [4]u8{
+    0x6e, 0x4c, 0x71, 0x51,
+};
+
 pub const kIntroSprite3_State = [8]u8{
     0, 1, 2, 3, 2, 1, 255, 255,
 };
@@ -400,4 +409,8 @@ pub const kEnding_Digits_ScrollY = [14]u16{
 
 pub const kEnding_Credits_DigitChar = [2]u16{
     15590, 15606,
+};
+/// The same digits' places in the Japanese game's font.
+pub const kEnding_Credits_DigitChar_Japanese = [2]u16{
+    0x3d40, 0x3d50,
 };

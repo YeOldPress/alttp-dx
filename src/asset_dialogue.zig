@@ -373,6 +373,10 @@ pub const Input = struct {
     texts: []const []const u8,
     font_tiles: []const u8,
     font_widths: []const u8,
+    /// The font for the port's menus, packed, when the first language's own
+    /// isn't laid out as the US one is (japanese.menuFont). It comes right
+    /// after that in kDialogueFont.
+    menu_font: ?[]const u8 = null,
 };
 
 pub const Built = struct {
@@ -388,8 +392,8 @@ pub const Built = struct {
     }
 };
 
-/// kDialogue, kDialogueFont and kDialogueMap for a set of languages, US
-/// first. The map tells the game each language's name, which dialogue and
+/// kDialogue, kDialogueFont and kDialogueMap for a set of languages, the one
+/// of the ROM the game runs first. The map tells the game each language's name, which dialogue and
 /// font entry is its, and its flags: 1 for the newer command encoding, 2 for
 /// text that didn't come from the ROM the game runs, 4 for the Japanese
 /// encoding.
@@ -405,7 +409,9 @@ pub fn buildLanguages(alloc: std.mem.Allocator, list: []const Input, diag: *Diag
     }
     for (list, 0..) |l, i| {
         try dialogue.append(alloc, try languageEntry(alloc, l.lang, l.texts, diag));
+        const font_idx: u8 = @intCast(fonts.items.len);
         try fonts.append(alloc, try build_mod.packArrays(alloc, &.{ l.font_tiles, l.font_widths }));
+        if (l.menu_font) |m| try fonts.append(alloc, try alloc.dupe(u8, m));
         var flags: u8 = switch (langs.get(l.lang).encoder) {
             .org => 0,
             .new => 1,
@@ -413,7 +419,7 @@ pub fn buildLanguages(alloc: std.mem.Allocator, list: []const Input, diag: *Diag
         };
         if (i != 0) flags |= 2;
         const idx: u8 = @intCast(i);
-        try maps.append(alloc, try build_mod.packArrays(alloc, &.{ langs.get(l.lang).code, &.{ idx, idx, flags } }));
+        try maps.append(alloc, try build_mod.packArrays(alloc, &.{ langs.get(l.lang).code, &.{ idx, font_idx, flags } }));
     }
     const d = try build_mod.packArrays(alloc, @ptrCast(dialogue.items));
     errdefer alloc.free(d);
@@ -422,17 +428,23 @@ pub fn buildLanguages(alloc: std.mem.Allocator, list: []const Input, diag: *Diag
     return .{ .dialogue = d, .font = f, .map = try build_mod.packArrays(alloc, @ptrCast(maps.items)) };
 }
 
-/// The US font straight out of the ROM. The old Python decodes the tiles into a
+/// The font straight out of the ROM: the US one, or the Japanese. The old Python decodes the tiles into a
 /// PNG, reads it back and re-encodes them, and measures each glyph's width
 /// from its pixels; both come back as what the ROM already holds.
 pub fn romFont(alloc: std.mem.Allocator, rom: Rom) !struct { tiles: []u8, widths: []u8 } {
+    if (rom.language == .ja) {
+        const tiles = try japanese.romFont(alloc, rom);
+        errdefer alloc.free(tiles);
+        return .{ .tiles = tiles, .widths = try alloc.dupe(u8, &.{japanese.kGlyphW}) };
+    }
     const tiles = try rom.getBytes(alloc, 0x8e8000, 256 * 16);
     errdefer alloc.free(tiles);
     return .{ .tiles = tiles, .widths = try rom.getBytes(alloc, 0x8ecadf, 99) };
 }
 
-/// The US messages in the ROM, laid out as dialogue.txt has them.
+/// The messages in the ROM, laid out as dialogue.txt has them.
 pub fn romTexts(alloc: std.mem.Allocator, rom: Rom) !Strings {
+    if (rom.language == .ja) return decodeStrings(alloc, rom, .ja);
     var strings = try decodeStrings(alloc, rom, .us);
     errdefer strings.deinit();
     if (strings.items.len == 396) {

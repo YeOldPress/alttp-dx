@@ -8,6 +8,7 @@ const std = @import("std");
 const rom_mod = @import("rom.zig");
 const pack = @import("asset_pack.zig");
 const tables = @import("asset_tables.zig");
+const japanese = @import("asset_japanese.zig");
 
 const Rom = rom_mod.Rom;
 
@@ -77,8 +78,25 @@ fn compressedBlocks(alloc: std.mem.Allocator, rom: Rom, ptrs: []const u32, fixed
     return out;
 }
 
+/// The Japanese ROM's own list of where its sheets start, from the `first`th
+/// on: the backgrounds and then the sprites, in three runs of their
+/// addresses' bytes, the high ones first.
+fn japaneseSheets(rom: Rom, first: u32, buf: []u32) []const u32 {
+    for (buf, 0..) |*p, k| {
+        const i = first + @as(u32, @intCast(k));
+        p.* = @as(u32, rom.getByte(0x80cfc0 + i)) << 16 |
+            @as(u32, rom.getByte(0x80d09f + i)) << 8 | rom.getByte(0x80d17e + i);
+    }
+    return buf;
+}
+
+fn spritePtrs(rom: Rom, buf: []u32) []const u32 {
+    return if (rom.language == .ja) japaneseSheets(rom, tables.kCompBgPtrs.len, buf) else &tables.kCompSpritePtrs;
+}
+
 pub fn buildSprGfx(alloc: std.mem.Allocator, rom: Rom) ![]u8 {
-    const blocks = try compressedBlocks(alloc, rom, &tables.kCompSpritePtrs, 12);
+    var buf: [tables.kCompSpritePtrs.len]u32 = undefined;
+    const blocks = try compressedBlocks(alloc, rom, spritePtrs(rom, &buf), 12);
     defer freeAll(alloc, blocks);
     return packArrays(alloc, blocks);
 }
@@ -86,7 +104,8 @@ pub fn buildSprGfx(alloc: std.mem.Allocator, rom: Rom) ![]u8 {
 /// kSprGfx with some sheets replaced by ones rebuilt from edited PNGs, which
 /// go in uncompressed; the game takes a 0x600 byte sheet as it is.
 pub fn buildSprGfxWith(alloc: std.mem.Allocator, rom: Rom, replacements: []const ?[0x600]u8) ![]u8 {
-    const blocks = try compressedBlocks(alloc, rom, &tables.kCompSpritePtrs, 12);
+    var buf: [tables.kCompSpritePtrs.len]u32 = undefined;
+    const blocks = try compressedBlocks(alloc, rom, spritePtrs(rom, &buf), 12);
     defer freeAll(alloc, blocks);
     for (replacements, 0..) |r, i| {
         const sheet = r orelse continue;
@@ -98,8 +117,17 @@ pub fn buildSprGfxWith(alloc: std.mem.Allocator, rom: Rom, replacements: []const
 }
 
 pub fn buildBgGfx(alloc: std.mem.Allocator, rom: Rom) ![]u8 {
-    const blocks = try compressedBlocks(alloc, rom, &tables.kCompBgPtrs, 0);
+    var buf: [tables.kCompBgPtrs.len]u32 = undefined;
+    const blocks = try compressedBlocks(alloc, rom, if (rom.language == .ja) japaneseSheets(rom, 0, &buf) else &tables.kCompBgPtrs, 0);
     defer freeAll(alloc, blocks);
+    if (rom.language == .ja) {
+        const n = japanese.kMenuSheet;
+        const sheet = try rom_mod.decomp(alloc, rom, buf[n], false);
+        defer alloc.free(sheet.data);
+        const menus = try japanese.menuSheet(alloc, sheet.data);
+        alloc.free(blocks[n]);
+        blocks[n] = menus;
+    }
     return packArrays(alloc, blocks);
 }
 
@@ -115,6 +143,14 @@ pub const MiscAsset = struct {
     addr: u32,
     count: usize,
     words: bool = false,
+    /// How many the Japanese ROM has, if not as many.
+    ja_count: ?usize = null,
+    /// They're messages' numbers, which the Japanese ROM has its own of.
+    messages: bool = false,
+    /// It's about the overworld's tiles, which are put in the US ROM's order
+    /// from the Japanese one: something about each tile in turn, or map32
+    /// entries naming four tiles each.
+    tiles: enum { none, each, named } = .none,
 };
 
 pub const kMiscAssets = [_]MiscAsset{
@@ -123,17 +159,17 @@ pub const kMiscAssets = [_]MiscAsset{
     .{ .name = "kDarkOverworldTilemap", .kind = .uint8, .addr = 0x00ad727, .count = 1024 },
 
     .{ .name = "kPredefinedTileData", .kind = .uint16, .addr = 0x009b52, .count = 6438, .words = true },
-    .{ .name = "kMap16ToMap8", .kind = .uint16, .addr = 0x8f8000, .count = 3752 * 4, .words = true },
+    .{ .name = "kMap16ToMap8", .kind = .uint16, .addr = 0x8f8000, .count = 3752 * 4, .words = true, .tiles = .each },
 
     .{ .name = "kGeneratedWishPondItem", .kind = .uint8, .addr = 0x888450, .count = 256 },
     .{ .name = "kGeneratedBombosArr", .kind = .uint8, .addr = 0x8890fc, .count = 256 },
 
     .{ .name = "kGeneratedEndSequence15", .kind = .uint8, .addr = 0x8ead25, .count = 256 },
-    .{ .name = "kEnding_Credits_Text", .kind = .uint8, .addr = 0x8eb178, .count = 1989 },
+    .{ .name = "kEnding_Credits_Text", .kind = .uint8, .addr = 0x8eb178, .count = 1989, .ja_count = 1905 },
     .{ .name = "kEnding_Credits_Offs", .kind = .uint16, .addr = 0x8eb93d, .count = 394, .words = true },
     .{ .name = "kEnding_MapData", .kind = .uint16, .addr = 0x8eb038, .count = 160, .words = true },
     .{ .name = "kEnding0_Offs", .kind = .uint16, .addr = 0x8ec2e1, .count = 17, .words = true },
-    .{ .name = "kEnding0_Data", .kind = .uint8, .addr = 0x8ebf4c, .count = 917 },
+    .{ .name = "kEnding0_Data", .kind = .uint8, .addr = 0x8ebf4c, .count = 917, .ja_count = 924 },
 
     .{ .name = "kPalette_DungBgMain", .kind = .uint16, .addr = 0x9bd734, .count = 1800, .words = true },
     .{ .name = "kPalette_MainSpr", .kind = .uint16, .addr = 0x9bd218, .count = 120, .words = true },
@@ -164,10 +200,10 @@ pub const kMiscAssets = [_]MiscAsset{
     // The map32 to map16 lookup, one table per quadrant. The old Python writes
     // these out as a text file of unpacked values and reads them back, which
     // is another identity - see the round-trip test below.
-    .{ .name = "kMap32ToMap16_0", .kind = .uint8, .addr = 0x838000, .count = 2218 * 6 },
-    .{ .name = "kMap32ToMap16_1", .kind = .uint8, .addr = 0x83b400, .count = 2218 * 6 },
-    .{ .name = "kMap32ToMap16_2", .kind = .uint8, .addr = 0x848000, .count = 2218 * 6 },
-    .{ .name = "kMap32ToMap16_3", .kind = .uint8, .addr = 0x84b400, .count = 2218 * 6 },
+    .{ .name = "kMap32ToMap16_0", .kind = .uint8, .addr = 0x838000, .count = 2218 * 6, .ja_count = 2208 * 6, .tiles = .named },
+    .{ .name = "kMap32ToMap16_1", .kind = .uint8, .addr = 0x83b400, .count = 2218 * 6, .ja_count = 2208 * 6, .tiles = .named },
+    .{ .name = "kMap32ToMap16_2", .kind = .uint8, .addr = 0x848000, .count = 2218 * 6, .ja_count = 2208 * 6, .tiles = .named },
+    .{ .name = "kMap32ToMap16_3", .kind = .uint8, .addr = 0x84b400, .count = 2218 * 6, .ja_count = 2208 * 6, .tiles = .named },
 
     // Entrances and starting points. Every field is its own array indexed by
     // entrance number, and the old Python emits them in that order, so each one
@@ -214,18 +250,48 @@ pub const kMiscAssets = [_]MiscAsset{
     .{ .name = "kTorchDataInit", .kind = .uint16, .addr = 0x84f36a, .count = 144, .words = true },
     .{ .name = "kTorchDataJunk", .kind = .uint16, .addr = 0x84f48a, .count = 48, .words = true },
 
-    .{ .name = "kDungeonRoomTeleMsg", .kind = .uint16, .addr = 0x87f61d, .count = 320, .words = true },
+    .{ .name = "kDungeonRoomTeleMsg", .kind = .uint16, .addr = 0x87f61d, .count = 320, .words = true, .messages = true },
 
     // These two come from print_dungeon_map's neighbourhood rather than
     // print_misc, but they are the same shape.
     .{ .name = "kMap8DataToTileAttr", .kind = .uint8, .addr = 0x8e9459, .count = 512 },
-    .{ .name = "kSomeTileAttr", .kind = .uint8, .addr = 0x9bf110, .count = 3824 },
+    .{ .name = "kSomeTileAttr", .kind = .uint8, .addr = 0x9bf110, .count = 3824, .tiles = .each },
 };
 
+/// A table about the overworld's tiles, out of the Japanese ROM and into the
+/// US ROM's order.
+fn renumberedTiles(alloc: std.mem.Allocator, rom: Rom, a: MiscAsset) ![]u8 {
+    const addr = rom.at(a.addr);
+    if (a.tiles == .named) {
+        const out = try rom.getBytes(alloc, addr, a.ja_count orelse a.count);
+        for (0..out.len / 6) |i| {
+            var four = unpackMap32(out[i * 6 ..][0..6]);
+            for (&four) |*t| t.* = japanese.usTile(t.*);
+            out[i * 6 ..][0..6].* = packMap32(four);
+        }
+        return out;
+    }
+    const size = if (a.words) a.count * 2 / japanese.kTiles else 1;
+    const out = try alloc.alloc(u8, if (a.words) a.count * 2 else a.count);
+    @memset(out, 0);
+    for (0..japanese.kTiles) |t| {
+        // No map has the tiles the Japanese game hasn't got.
+        const ja = japanese.jaTile(@intCast(t)) orelse continue;
+        for (0..size) |k| out[t * size + k] = rom.getByte(addr + @as(u32, @intCast(ja * size + k)));
+    }
+    return out;
+}
+
 pub fn buildMisc(alloc: std.mem.Allocator, rom: Rom, a: MiscAsset) ![]u8 {
-    if (!a.words) return rom.getBytes(alloc, a.addr, a.count);
-    const w = try rom.getWords(alloc, a.addr, a.count);
+    const addr = rom.at(a.addr);
+    if (rom.language == .ja and a.tiles != .none) return renumberedTiles(alloc, rom, a);
+    const count = if (rom.language == .ja) a.ja_count orelse a.count else a.count;
+    if (!a.words) return rom.getBytes(alloc, addr, count);
+    const w = try rom.getWords(alloc, addr, count);
     defer alloc.free(w);
+    if (a.messages) {
+        for (w) |*n| n.* = japanese.usMessage(rom, n.*);
+    }
     return alloc.dupe(u8, std.mem.sliceAsBytes(w));
 }
 
@@ -250,17 +316,17 @@ fn overworldBlocks(alloc: std.mem.Allocator, rom: Rom, ptr_table: u32) ![]u8 {
 }
 
 pub fn buildOverworldHibytes(alloc: std.mem.Allocator, rom: Rom) ![]u8 {
-    return overworldBlocks(alloc, rom, 0x82f94d);
+    return overworldBlocks(alloc, rom, rom.at(0x82f94d));
 }
 
 pub fn buildOverworldLobytes(alloc: std.mem.Allocator, rom: Rom) ![]u8 {
-    return overworldBlocks(alloc, rom, 0x82fb2d);
+    return overworldBlocks(alloc, rom, rom.at(0x82fb2d));
 }
 
 /// Enemy damage tables. Unlike the graphics, this one is stored decompressed
 /// in the asset file - the game reads it directly.
 pub fn buildEnemyDamageData(alloc: std.mem.Allocator, rom: Rom) ![]u8 {
-    const d = try rom_mod.decomp(alloc, rom, 0x83e800, true);
+    const d = try rom_mod.decomp(alloc, rom, rom.at(0x83e800), true);
     return d.data;
 }
 
@@ -288,7 +354,8 @@ fn bgTilemapLength(rom: Rom, start: u32) u32 {
 }
 
 pub fn buildBgTilemap(alloc: std.mem.Allocator, rom: Rom, index: usize) ![]u8 {
-    const start = kBgTilemapPtrs[index];
+    if (rom.language == .ja and index >= 1 and index <= 4) return japanese.menuScreen(alloc, index);
+    const start = rom.at(kBgTilemapPtrs[index]);
     return rom.getBytes(alloc, start, bgTilemapLength(rom, start));
 }
 
@@ -309,7 +376,7 @@ pub fn buildDoorSettings(alloc: std.mem.Allocator, rom: Rom, addr: u32, count: u
 /// but emitted as a byte.
 pub fn buildStartingPointEntrance(alloc: std.mem.Allocator, rom: Rom) ![]u8 {
     const out = try alloc.alloc(u8, 7);
-    for (out, 0..) |*v, i| v.* = @truncate(rom.getWord(0x82dc40 + @as(u32, @intCast(i)) * 2));
+    for (out, 0..) |*v, i| v.* = @truncate(rom.getWord(rom.at(0x82dc40) + @as(u32, @intCast(i)) * 2));
     return out;
 }
 
@@ -329,7 +396,7 @@ pub fn buildDungeonMap(alloc: std.mem.Allocator, rom: Rom, tiles: bool) ![]u8 {
 
     while (done < kDungMapSizes.len) : (done += 1) {
         const i: u32 = @intCast(done);
-        const layout_addr = 0xa0000 + @as(u32, rom.getWord(0x8af605 + i * 2));
+        const layout_addr = 0xa0000 + @as(u32, rom.getWord(rom.at(0x8af605) + i * 2));
         const layout = try rom.getBytes(alloc, layout_addr, kDungMapSizes[done]);
         if (!tiles) {
             blocks[done] = layout;
@@ -341,13 +408,37 @@ pub fn buildDungeonMap(alloc: std.mem.Allocator, rom: Rom, tiles: bool) ![]u8 {
         for (layout) |b| {
             if (b != 0xf) used += 1;
         }
-        const tiles_addr = 0xa0000 + @as(u32, rom.getWord(0x8afbe4 + i * 2));
+        const tiles_addr = 0xa0000 + @as(u32, rom.getWord(rom.at(0x8afbe4) + i * 2));
         blocks[done] = try rom.getBytes(alloc, tiles_addr, used);
     }
 
     var as_const: [kDungMapSizes.len][]const u8 = undefined;
     for (&as_const, blocks) |*dst, src| dst.* = src;
     return packArrays(alloc, &as_const);
+}
+
+/// Six packed bytes to four 12 bit tile numbers, as extract_resources does.
+/// The low byte of each entry is stored first, then the four high nibbles
+/// share the last two bytes.
+fn unpackMap32(b: *const [6]u8) [4]u16 {
+    return .{
+        @as(u16, b[0]) | (@as(u16, b[4] >> 4) << 8),
+        @as(u16, b[1]) | (@as(u16, b[4] & 0xf) << 8),
+        @as(u16, b[2]) | (@as(u16, b[5] >> 4) << 8),
+        @as(u16, b[3]) | (@as(u16, b[5] & 0xf) << 8),
+    };
+}
+
+/// The inverse, as compile_resources does it.
+fn packMap32(v: [4]u16) [6]u8 {
+    return .{
+        @intCast(v[0] & 0xff),
+        @intCast(v[1] & 0xff),
+        @intCast(v[2] & 0xff),
+        @intCast(v[3] & 0xff),
+        @intCast((v[0] >> 8) << 4 | (v[1] >> 8)),
+        @intCast((v[2] >> 8) << 4 | (v[3] >> 8)),
+    };
 }
 
 const testing = std.testing;
@@ -542,30 +633,6 @@ test "unpacking and repacking Link's tiles is the identity" {
 
     try testing.expectEqualSlices(u8, raw, repacked);
     try testing.expectEqualSlices(u8, f.contents.find("kLinkGraphics").?, repacked);
-}
-
-/// Six packed bytes to four 12 bit tile numbers, as extract_resources does.
-/// The low byte of each entry is stored first, then the four high nibbles
-/// share the last two bytes.
-fn unpackMap32(b: *const [6]u8) [4]u16 {
-    return .{
-        @as(u16, b[0]) | (@as(u16, b[4] >> 4) << 8),
-        @as(u16, b[1]) | (@as(u16, b[4] & 0xf) << 8),
-        @as(u16, b[2]) | (@as(u16, b[5] >> 4) << 8),
-        @as(u16, b[3]) | (@as(u16, b[5] & 0xf) << 8),
-    };
-}
-
-/// The inverse, as compile_resources does it.
-fn packMap32(v: [4]u16) [6]u8 {
-    return .{
-        @intCast(v[0] & 0xff),
-        @intCast(v[1] & 0xff),
-        @intCast(v[2] & 0xff),
-        @intCast(v[3] & 0xff),
-        @intCast((v[0] >> 8) << 4 | (v[1] >> 8)),
-        @intCast((v[2] >> 8) << 4 | (v[3] >> 8)),
-    };
 }
 
 // Same reasoning as the Link tiles: these four assets are emitted as straight

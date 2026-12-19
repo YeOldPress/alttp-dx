@@ -197,6 +197,86 @@ fn put(glyphs: *[kGlyphBytes]u8, widths: []u8) void {
     }
 }
 
+/// The same letters drawn as narrow as the US font's, over `base`, a font
+/// in the same places: for the port's own text when the game's font is the
+/// Japanese one, whose letters are all capitals, and wide.
+var g_narrow_blob: @TypeOf(g_blob) = undefined;
+var g_narrow: ?MemBlk = null;
+
+pub fn narrowFont(base_glyphs: []const u8, base_widths: []const u8) MemBlk {
+    if (g_narrow) |f| return f;
+    const nw: usize = @min(base_widths.len, 256);
+    const glyphs = g_narrow_blob[2..][0..kGlyphBytes];
+    @memset(glyphs, 0);
+    @memcpy(glyphs[0..@min(base_glyphs.len, kGlyphBytes)], base_glyphs[0..@min(base_glyphs.len, kGlyphBytes)]);
+    const widths = g_narrow_blob[2 + kGlyphBytes ..][0..nw];
+    @memcpy(widths, base_widths[0..nw]);
+    for (kThin) |t| {
+        // Only the letters, digits and marks: the rest of the places are
+        // pictures (the buttons, the cursor, Link's face).
+        const letter = t.slot <= 67 or t.slot == 76 or t.slot == 81;
+        if (letter and t.slot < nw) widths[t.slot] = drawNarrow(glyphs, t, t.slot);
+        // [A], [B], [X] and [Y], the buttons, are the letters.
+        if (std.mem.indexOfScalar(u8, &.{ 'A' - 'A', 'B' - 'A', 'X' - 'A', 'Y' - 'A' }, t.slot)) |i| {
+            const button = kColon + @as(u8, @intCast(i));
+            if (button < nw) widths[button] = drawNarrow(glyphs, t, button);
+        }
+    }
+    std.mem.writeInt(u16, g_narrow_blob[0..2], kGlyphBytes, .little);
+    std.mem.writeInt(u16, g_narrow_blob[2 + kGlyphBytes + nw ..][0..2], 1, .little);
+    g_narrow = .{ .ptr = &g_narrow_blob, .size = 2 + kGlyphBytes + nw + 2 };
+    return g_narrow.?;
+}
+
+/// Draws a letter as glyph `slot`, with one column of each two-pixel stroke
+/// left out, and returns how wide that makes it.
+fn drawNarrow(glyphs: *[kGlyphBytes]u8, t: Thin, slot: u8) u8 {
+    const Column = [16]u2;
+    var cols: [8]Column = undefined;
+    for (0..16) |y| {
+        const row = kNewFont[t.off + (y >> 3) * 0x100 + (y & 7) * 2 ..][0..2];
+        for (&cols, 0..) |*c, x| {
+            const bit: u3 = @intCast(7 - x);
+            c[y] = @intCast((row[0] >> bit & 1) | (row[1] >> bit & 1) << 1);
+        }
+    }
+    var out: [8]Column = @splat(@splat(0));
+    var w: u8 = 0;
+    var x: usize = 0;
+    while (x < 8) : (x += 1) {
+        var c = cols[x];
+        if (w == 0 and std.mem.allEqual(u2, &c, 0)) continue;
+        if (x < 7) {
+            // A stroke's two columns are the ones mostly filled on both sides.
+            const next = cols[x + 1];
+            var both: usize = 0;
+            var one: usize = 0;
+            for (c, next) |a, b| {
+                if (a == 2 and b == 2) both += 1 else if (a == 2 or b == 2) one += 1;
+            }
+            if (both >= 3 and both > one) {
+                // Where only one's filled, the outline shows.
+                for (&c, next) |*a, b| a.* = if (a.* == 0 or b == 0) @max(a.*, b) else @min(a.*, b);
+                x += 1;
+            }
+        }
+        out[w] = c;
+        w += 1;
+    }
+    while (w > 0 and std.mem.allEqual(u2, &out[w - 1], 0)) w -= 1;
+    const top = topTile(slot) * 16;
+    for (0..16) |y| {
+        var planes: [2]u8 = @splat(0);
+        for (out, 0..) |c, i| {
+            const bit: u3 = @intCast(7 - i);
+            planes[0] |= @as(u8, c[y] & 1) << bit;
+            planes[1] |= @as(u8, c[y] >> 1) << bit;
+        }
+        glyphs[top + (y >> 3) * 256 + (y & 7) * 2 ..][0..2].* = planes;
+    }
+    return w;
+}
+
 /// Columns `c0` to `c1` of a wide glyph's `rows` as glyph `slot`.
 fn drawWide(glyphs: *[kGlyphBytes]u8, slot: u8, rows: [16]*const [11]u8, c0: usize, c1: usize) void {
     for (rows, 0..) |row, y| {
@@ -242,6 +322,24 @@ test "every character VT writes has a place, and none shares one" {
     }
     // Every place is a letter's in the US encoding, below its commands.
     for (used, 0..) |u, i| if (u) try testing.expect(i < 0x67);
+}
+
+test "the narrow font's letters fit the US font's widths" {
+    const widths = @import("../util.zig").FindIndexInMemblk(narrowFont(&@as([kGlyphBytes]u8, @splat(0)), &@as([0x63]u8, @splat(4))), 1);
+    const w = widths.ptr.?[0..widths.size];
+    try testing.expectEqual(@as(u8, 6), w[0]); // A
+    try testing.expectEqual(@as(u8, 5), w[26]); // a
+    try testing.expectEqual(@as(u8, 4), w[65]); // .
+    // Every letter's there, the widest eight pixels, and the pictures that
+    // aren't buttons stay as they were.
+    var total: usize = 0;
+    for (w[0..62]) |x| {
+        try testing.expect(x >= 3 and x <= 8);
+        total += x;
+    }
+    try testing.expect(total <= 62 * 6 + 10);
+    try testing.expectEqual(w[0], w[kColon]);
+    try testing.expectEqual(@as(u8, 4), w[71]);
 }
 
 test "the font is the US one with alttpr.com's glyphs in their places" {
