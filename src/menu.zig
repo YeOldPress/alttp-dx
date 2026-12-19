@@ -13,6 +13,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const fileio = @import("fileio.zig");
+const os = @import("os.zig");
 const msu_import = @import("msu_import.zig");
 const menu_music = @import("menu_music.zig");
 const pad_names = @import("pad_names.zig");
@@ -1556,13 +1557,52 @@ fn msuPickCallback(userdata: ?*anyopaque, filelist: [*c]const [*c]const u8, filt
 
 const kZipFilters = [_]c.SDL_DialogFileFilter{.{ .name = "MSU-1 pack", .pattern = "zip;7z" }};
 
-fn openMsuPicker(window: *c.SDL_Window, zip: bool) void {
+/// With no dialogs to pick one in (the Switch), the newest file with one of
+/// these endings in the game's own folder. The caller frees it.
+fn newestBeside(endings: []const []const u8) ?[:0]u8 {
+    const Looking = struct {
+        endings: []const []const u8,
+        best: [256:0]u8 = undefined,
+        len: usize = 0,
+        time: i96 = 0,
+
+        fn file(userdata: ?*anyopaque, dirname: [*c]const u8, fname: [*c]const u8) callconv(.c) c.SDL_EnumerationResult {
+            _ = dirname;
+            const self: *@This() = @ptrCast(@alignCast(userdata));
+            const name = std.mem.span(fname);
+            // Not the ._ files a Mac leaves on a card.
+            if (name.len >= self.best.len or name[0] == '.') return c.SDL_ENUM_CONTINUE;
+            for (self.endings) |e| {
+                if (!std.ascii.endsWithIgnoreCase(name, e)) continue;
+                const at = os.modified(name) orelse 0;
+                if (self.len != 0 and at <= self.time) break;
+                @memcpy(self.best[0..name.len], name);
+                self.len = name.len;
+                self.time = at;
+                break;
+            }
+            return c.SDL_ENUM_CONTINUE;
+        }
+    };
+    var looking = Looking{ .endings = endings };
+    _ = c.SDL_EnumerateDirectory(".", Looking.file, &looking);
+    if (looking.len == 0) return null;
+    return std.heap.c_allocator.dupeSentinel(u8, looking.best[0..looking.len], 0) catch null;
+}
+
+/// What to say when there was nothing to pick up, or nothing.
+fn openMsuPicker(window: *c.SDL_Window, zip: bool) []const u8 {
     if (g_msu_pick_lock == null) g_msu_pick_lock = c.SDL_CreateMutex();
+    if (!os.has_desktop) {
+        g_msu_pick = newestBeside(&.{ ".zip", ".7z" }) orelse return "COPY ITS ZIP TO THE GAME'S FOLDER";
+        return "";
+    }
     if (zip) {
         c.SDL_ShowOpenFileDialog(msuPickCallback, null, window, &kZipFilters, kZipFilters.len, null, false);
     } else {
         c.SDL_ShowOpenFolderDialog(msuPickCallback, null, window, null, false);
     }
+    return "";
 }
 
 /// A race file picked in the system's own dialog (the randomizer's Race
@@ -1581,9 +1621,15 @@ fn racePickCallback(userdata: ?*anyopaque, filelist: [*c]const [*c]const u8, fil
 
 const kRaceFilters = [_]c.SDL_DialogFileFilter{.{ .name = "Race seed", .pattern = "dxrace" }};
 
-fn openRacePicker(window: *c.SDL_Window) void {
+/// What to say when there was nothing to pick up, or nothing.
+fn openRacePicker(window: *c.SDL_Window) []const u8 {
     if (g_msu_pick_lock == null) g_msu_pick_lock = c.SDL_CreateMutex();
+    if (!os.has_desktop) {
+        g_race_pick = newestBeside(&.{@import("rando/race.zig").kExtension}) orelse return "COPY IT TO THE GAME'S FOLDER";
+        return "";
+    }
     c.SDL_ShowOpenFileDialog(racePickCallback, null, window, &kRaceFilters, kRaceFilters.len, null, false);
+    return "";
 }
 
 fn takeRacePick() ?[:0]u8 {
@@ -1614,6 +1660,12 @@ fn raceSaveCallback(userdata: ?*anyopaque, filelist: [*c]const [*c]const u8, fil
 
 fn openRaceSaver(window: *c.SDL_Window, start_at: [:0]const u8) void {
     if (g_msu_pick_lock == null) g_msu_pick_lock = c.SDL_CreateMutex();
+    if (!os.has_desktop) {
+        // Beside the game, by the name it would have been offered.
+        const copy = std.heap.c_allocator.dupeSentinel(u8, std.fs.path.basename(start_at), 0) catch return;
+        g_race_save = .{ .path = copy };
+        return;
+    }
     c.SDL_ShowSaveFileDialog(raceSaveCallback, null, window, &kRaceFilters, kRaceFilters.len, start_at.ptr);
 }
 
@@ -1865,7 +1917,7 @@ const MsuJob = struct {
     shrunk: msu_import.Shrunk = .{},
     status: msu_import.Status = .{},
     finished: std.atomic.Value(bool) = .init(false),
-    thread: ?std.Thread = null,
+    thread: ?os.Thread = null,
     // Set by the thread before `finished`.
     err: ?msu_import.Error = null,
     imported: msu_import.Imported = .{ .tracks = 0 },
@@ -1923,7 +1975,7 @@ fn startMsuImport() bool {
     };
     job.* = .{ .source = src, .name = name, .flac = g_msu_flac and g_msu_pcm != 0 };
     g_msu_src = null;
-    job.thread = std.Thread.spawn(.{}, MsuJob.run, .{job}) catch {
+    job.thread = os.Thread.spawn(.{}, MsuJob.run, .{job}) catch {
         job.destroy();
         return false;
     };
@@ -1945,7 +1997,7 @@ fn startMsuShrink(path: []const u8, name: []const u8) bool {
         return false;
     };
     job.* = .{ .kind = .shrink, .source = src, .name = nm, .flac = true };
-    job.thread = std.Thread.spawn(.{}, MsuJob.run, .{job}) catch {
+    job.thread = os.Thread.spawn(.{}, MsuJob.run, .{job}) catch {
         job.destroy();
         return false;
     };
@@ -2370,7 +2422,7 @@ fn drawModernMain(page: *const start_page.Page, v: View) void {
         .cursor = v.cursor,
         .assets_line = v.assets.line(),
         .assets_ok = v.assets.playable(),
-        .assets_note = if (v.assets == .missing) "Drag a .sfc ROM onto this window" else "",
+        .assets_note = if (v.assets == .missing) (if (os.has_desktop) "Drag a .sfc ROM onto this window" else "Copy a .sfc ROM to the game's folder") else "",
         .status = status,
         .status_warn = v.status.len == 0 and v.dirty,
         .version = if (updater.installed == .dev) "Dev build" else updater.installedLabel(&vbuf),
@@ -2402,8 +2454,14 @@ fn drawModernModal(page: *const start_page.Page, v: View) void {
             d.picked = v.quit_choice;
         },
         .rom => {
-            d.title = "Drop a ROM on this window";
-            if (g_rom_path != null) {
+            d.title = if (os.has_desktop) "Drop a ROM on this window" else if (g_rom_path != null) "Use this ROM?" else "Copy a ROM to the game's folder";
+            if (!os.has_desktop) {
+                d.lines = &.{
+                    L{ .text = if (g_rom_path) |path| path else "The US or the Japanese one. The name doesn't matter.", .tone = if (g_rom_path != null) .accent else .dim },
+                    L{ .text = "" },
+                    L{ .text = if (g_rom_path != null) "The game's own files are made from it, once." else "Then press A, and the game's own files are made from it.", .tone = .plain },
+                };
+            } else if (g_rom_path != null) {
                 d.lines = &.{
                     L{ .text = "The US or the Japanese one. The name doesn't matter." },
                     L{ .text = "" },
@@ -2480,7 +2538,7 @@ fn drawModernModal(page: *const start_page.Page, v: View) void {
         .msu => {
             d.title = "Import an MSU-1 pack";
             d.lines = &.{
-                L{ .text = "Drop a folder, .zip or .7z here, or browse for one" },
+                L{ .text = if (os.has_desktop) "Drop a folder, .zip or .7z here, or browse for one" else "Takes the newest .zip or .7z in the game's folder" },
                 L{ .text = "Kept beside your other packs, and played from now on" },
             };
             d.choices = &kMsuChoices;
@@ -2536,7 +2594,7 @@ fn pageHints(v: View, out: *[5]start_page.Hint) []const start_page.Hint {
     const list: []const start_page.Hint = switch (v.modal) {
         .none => &.{ .{ .key = "A / Enter", .action = "Select" }, .{ .key = "X / S", .action = "Save" }, .{ .key = "B / Esc", .action = "Quit" } },
         .quit => &.{ choose, .{ .key = "A / Enter", .action = "Confirm" }, cancel },
-        .rom => &.{ .{ .key = "Drop", .action = "A file on the window" }, cancel },
+        .rom => &.{ if (os.has_desktop) .{ .key = "Drop", .action = "A file on the window" } else .{ .key = "A / Enter", .action = "Use it" }, cancel },
         .info => &.{.{ .key = "A / B", .action = "Close" }},
         .msu => &.{ choose, .{ .key = "A / Enter", .action = "Browse" }, cancel },
         .msu_name => if (g_msu_pcm != 0)
@@ -3078,7 +3136,7 @@ fn drawMain(renderer: *c.SDL_Renderer, v: View) void {
 
     drawTextCentered(renderer, cx, state_y, v.assets.color(), v.assets.line(), kScale);
     if (v.assets == .missing)
-        drawTextCentered(renderer, cx, state_y + kRowH, kColorTextDim, "DRAG A .SFC ROM ONTO THIS WINDOW", kScale);
+        drawTextCentered(renderer, cx, state_y + kRowH, kColorTextDim, if (os.has_desktop) "DRAG A .SFC ROM ONTO THIS WINDOW" else "COPY A .SFC ROM TO ITS FOLDER", kScale);
 
     // The randomizer: smaller, and a color of its own, since it plays
     // something other than the port.
@@ -3426,22 +3484,22 @@ fn drawModal(renderer: *c.SDL_Renderer, v: View) void {
             }
         },
         .rom => {
-            drawTextCentered(renderer, cx, box.y + 26, kColorSelect, "DROP A ROM ON THIS WINDOW", kScale);
+            drawTextCentered(renderer, cx, box.y + 26, kColorSelect, if (os.has_desktop) "DROP A ROM ON THIS WINDOW" else "COPY A ROM TO ITS FOLDER", kScale);
             drawTextCentered(renderer, cx, box.y + 26 + kRowH, kColorTextDim, "US OR JAPANESE - THE NAME DOES", kScale);
             drawTextCentered(renderer, cx, box.y + 26 + kRowH * 2, kColorTextDim, "NOT MATTER, IT IS CHECKED", kScale);
 
             // Offer the one already sitting beside the game, if there is one.
             if (g_rom_path != null) {
                 drawTextCentered(renderer, cx, box.y + 120, kColorText, retroHint("OR PRESS A/ENTER TO USE"), kScale);
-                drawTextCentered(renderer, cx, box.y + 120 + kRowH, kColorValue, kRomPath, kScale);
+                drawTextCentered(renderer, cx, box.y + 120 + kRowH, kColorValue, if (os.has_desktop) kRomPath else "THE ONE THAT'S THERE", kScale);
             } else {
                 drawTextCentered(renderer, cx, box.y + 130, kColorTextDim, retroHint("B/ESC TO CANCEL"), kScale);
             }
         },
         .msu => {
             drawTextCentered(renderer, cx, box.y + 22, kColorSelect, "IMPORT AN MSU-1 PACK", kScale);
-            drawTextCentered(renderer, cx, box.y + 22 + kRowH, kColorTextDim, "DROP A FOLDER, ZIP OR 7Z,", kScale);
-            drawTextCentered(renderer, cx, box.y + 22 + kRowH * 2, kColorTextDim, "OR BROWSE FOR ONE", kScale);
+            drawTextCentered(renderer, cx, box.y + 22 + kRowH, kColorTextDim, if (os.has_desktop) "DROP A FOLDER, ZIP OR 7Z," else "TAKES THE NEWEST ZIP OR 7Z", kScale);
+            drawTextCentered(renderer, cx, box.y + 22 + kRowH * 2, kColorTextDim, if (os.has_desktop) "OR BROWSE FOR ONE" else "IN THE GAME'S FOLDER", kScale);
             drawTextCentered(renderer, cx, box.y + 22 + kRowH * 3, kColorTextDim, "KEPT BESIDE YOUR OTHER PACKS", 1);
             for (kMsuChoices, 0..) |label, i| {
                 const r = modalChoiceRect(i);
@@ -3553,7 +3611,7 @@ fn drawFooter(renderer: *c.SDL_Renderer, v: View) void {
                 drawText(renderer, 40, footer_y + kRowH, kColorTextDim, retroHint("A/ENTER CONFIRM   B/ESC CANCEL"));
             },
             .rom => {
-                drawText(renderer, 40, footer_y, kColorTextDim, "DROP A FILE ON THE WINDOW");
+                drawText(renderer, 40, footer_y, kColorTextDim, if (os.has_desktop) "DROP A FILE ON THE WINDOW" else "PRESS A ONCE IT'S THERE");
                 drawText(renderer, 40, footer_y + kRowH, kColorTextDim, retroHint("B/ESC CANCEL"));
             },
             .info => drawText(renderer, 40, footer_y + kRowH, kColorTextDim, "A OR B TO CLOSE"),
@@ -3646,6 +3704,13 @@ var g_rom_buf: [4096]u8 = undefined;
 /// do it is a poor greeting.
 fn findRom(start_dir: []const u8, buf: []u8) ?[:0]const u8 {
     if (fileio.exists(kRomPath)) return kRomPath;
+    // Nowhere to drop one on the Switch, so any ROM in the folder will do,
+    // whatever it's called.
+    if (!os.has_desktop) {
+        const found = newestBeside(&.{ ".sfc", ".smc" }) orelse return null;
+        defer std.heap.c_allocator.free(found);
+        return std.fmt.bufPrintSentinel(buf, "{s}", .{found}, 0) catch null;
+    }
 
     const joined = std.fmt.bufPrintSentinel(buf, "{s}/{s}", .{ start_dir, kRomPath }, 0) catch return null;
     if (fileio.exists(joined.ptr)) return joined;
@@ -4614,11 +4679,13 @@ pub fn run(alloc: std.mem.Allocator) !Outcome {
                     // Enter takes the ROM already sitting beside the game,
                     // when there is one; otherwise only a drop will do.
                     if (confirm or (clicked and modalRect().contains(hover_x, hover_y))) {
+                        // It may have been copied over while this was up.
+                        if (!os.has_desktop and g_rom_path == null) g_rom_path = findRom(".", &g_rom_buf);
                         if (g_rom_path != null) {
                             build = true;
                             modal = .none;
                         } else {
-                            status = "DRAG A .SFC ROM HERE FIRST";
+                            status = if (os.has_desktop) "DRAG A .SFC ROM HERE FIRST" else "NO .SFC FILE IN THE FOLDER YET";
                         }
                     }
                     if (back) modal = .none;
@@ -4740,7 +4807,7 @@ pub fn run(alloc: std.mem.Allocator) !Outcome {
                             }
                         }
                     }
-                    if (confirm or over_choice) openMsuPicker(window, g_msu_choice == 1);
+                    if (confirm or over_choice) status = openMsuPicker(window, g_msu_choice == 1);
                     if (back) modal = .none;
                 },
                 .update => switch (updater.phase()) {
@@ -5167,8 +5234,7 @@ pub fn run(alloc: std.mem.Allocator) !Outcome {
                     status = "";
                 },
                 .open_race => {
-                    openRacePicker(window);
-                    status = "";
+                    status = openRacePicker(window);
                 },
                 // The tracker's options; back from there comes back here.
                 .tracker_settings => {
@@ -5667,6 +5733,16 @@ test "the on-screen strings fit the window" {
         "COULD NOT SAVE",
         "COULD NOT WRITE ASSETS",
         "DRAG A .SFC ROM HERE FIRST",
+        // The Switch's, with nothing to drop files with.
+        "COPY A .SFC ROM TO ITS FOLDER",
+        "COPY A ROM TO ITS FOLDER",
+        "THE ONE THAT'S THERE",
+        "PRESS A ONCE IT'S THERE",
+        "NO .SFC FILE IN THE FOLDER YET",
+        "TAKES THE NEWEST ZIP OR 7Z",
+        "IN THE GAME'S FOLDER",
+        "COPY ITS ZIP TO THE GAME'S FOLDER",
+        "COPY IT TO THE GAME'S FOLDER",
         "NEED zelda3.sfc TO BUILD ASSETS",
         "NOT A .SFC FILE",
         "NOT THE US OR JAPANESE ROM",

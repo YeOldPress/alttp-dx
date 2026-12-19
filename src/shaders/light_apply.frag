@@ -19,6 +19,12 @@
 // rings rushing out from blasts. The picture's read from a little way off
 // where it does, never pulling the HUD into the scene.
 //
+// The OpenGL ES build (the Switch's) is the lean one, LEAN: what's soft
+// anyway, the water's blended colors, how deep it is, the slope of its
+// waves, the shore, the glows, is worked out first at the SNES's own size
+// and read back smoothly, and the noise comes from a texture. This file's
+// also what draws those maps, as WATER_MAP, one a pass.
+//
 // Compiled to SPIR-V and MSL by `zig build shaders`; the results are
 // committed, so building the game needs neither tool.
 
@@ -29,6 +35,25 @@ layout(location = 0) out vec4 o_color;
 layout(set = 2, binding = 0) uniform sampler2D u_frame;
 layout(set = 2, binding = 1) uniform sampler2D u_mask;
 layout(set = 2, binding = 2) uniform sampler2D u_light;
+#ifdef LEAN
+// vhash of every whole number from 0 to 256 each way, 256 being 0 again.
+layout(set = 2, binding = 3) uniform sampler2D u_noise;
+#ifndef WATER_MAP
+// 1: the water's blended color (softWater), or the lava's, and how far the
+// lava is from its bank.
+layout(set = 2, binding = 4) uniform sampler2D u_soft;
+// 2: the water's color further round, and how far it is from the shore.
+layout(set = 2, binding = 5) uniform sampler2D u_wide;
+// 3: the slope of the waves, the churn behind Link, and how deep it is.
+layout(set = 2, binding = 6) uniform sampler2D u_slope;
+// 4: the flames' glow.
+layout(set = 2, binding = 7) uniform sampler2D u_glow;
+#endif
+#endif
+
+#if defined(LEAN) && !defined(WATER_MAP)
+#define LEAN_READ
+#endif
 
 const int kMaxLights = 48;
 
@@ -46,7 +71,8 @@ layout(set = 3, binding = 0) uniform Params {
     // room's light is left once the darkness is taken off (1 in a dark room,
     // less in one that's only dimmed).
     vec4 look;
-    // The weather: how far a lightning flash washes the scene toward white.
+    // The weather: how far a lightning flash washes the scene toward white;
+    // and for WATER_MAP, which of the maps to draw.
     vec4 weather;
     // HD Water: when there's water in the mask to work on, 1 indoors and 2
     // out in the world; the game's frame count for it to move by, and where
@@ -118,6 +144,9 @@ float vnoise(vec2 x) {
     vec2 i = floor(x);
     vec2 f = fract(x);
     vec2 u = f * f * (3.0 - 2.0 * f);
+#ifdef LEAN
+    return texture(u_noise, (mod(i, 256.0) + u + 0.5) / 257.0).r;
+#endif
     return mix(mix(vhash(i), vhash(i + vec2(1.0, 0.0)), u.x),
                mix(vhash(i + vec2(0.0, 1.0)), vhash(i + vec2(1.0, 1.0)), u.x), u.y);
 }
@@ -221,42 +250,35 @@ vec2 wakeSlope(vec2 wp, out float churn) {
     return grad;
 }
 
-// The water drawn afresh at p: the art's own water colors blended smooth,
-// big soft clouds of light and dark drifting over it with a little sky in
-// the light, fine wisps of light winding through, a sparkle now and then,
-// and white foam breaking along the shore.
-vec3 hdWater(vec2 p, vec3 art, bool clear) {
-    bool outdoors = water.x > 1.5;
-    // Out in the world, the waves: the surface's slope here, which lights
-    // it and bends what's seen through it.
-    vec3 normal = vec3(0.0, 0.0, 1.0);
-    float churn = 0.0;
-    if (outdoors) {
-        vec2 wq = worldAt(p);
-        float tw = waterTime();
-        float e = 0.75;
-        float dx = waveHeight(wq + vec2(e, 0.0), tw) - waveHeight(wq - vec2(e, 0.0), tw);
-        float dy = waveHeight(wq + vec2(0.0, e), tw) - waveHeight(wq - vec2(0.0, e), tw);
-        vec2 slope = vec2(dx, dy) * 0.6 + wakeSlope(wq, churn);
-        normal = normalize(vec3(-slope * 1.0, 1.0));
-    }
-    vec2 seen = p + normal.xy * 2.0;
-    // The art's color, blended over a few pixels around: its pixels gone,
-    // deep and shallow still told apart.
+// The slope of the water's surface out in the world, and Link's churn.
+vec2 surface(vec2 p, out float churn) {
+    vec2 wq = worldAt(p);
+    float tw = waterTime();
+    float e = 0.75;
+    float dx = waveHeight(wq + vec2(e, 0.0), tw) - waveHeight(wq - vec2(e, 0.0), tw);
+    float dy = waveHeight(wq + vec2(0.0, e), tw) - waveHeight(wq - vec2(0.0, e), tw);
+    return vec2(dx, dy) * 0.6 + wakeSlope(wq, churn);
+}
+
+// The art's color, blended over a few pixels around: its pixels gone,
+// deep and shallow still told apart.
+vec3 softWater(vec2 p, vec3 art) {
     vec3 sum = vec3(0.0);
     float n = 0.0;
     for (int i = 0; i < 12; i++) {
         float a = float(i) * 2.39996;
         float r = 1.5 + 4.5 * sqrt((float(i) + 0.5) / 12.0);
-        vec2 uv = onFrame(seen + vec2(cos(a), sin(a)) * r) * tex.zw;
+        vec2 uv = onFrame(p + vec2(cos(a), sin(a)) * r) * tex.zw;
         if (cleanWater(uv)) {
             sum += texture(u_frame, uv).rgb;
             n += 1.0;
         }
     }
-    vec3 base = n > 0.0 ? sum / n : art;
-    // The water's colors further round, to set its darker patches (where
-    // the art draws it deeper) further apart from the rest.
+    return n > 0.0 ? sum / n : art;
+}
+
+// The water's colors further round, `base` where there are none.
+vec3 wideWater(vec2 p, vec3 base) {
     vec3 wide = vec3(0.0);
     float wn = 0.0;
     for (int i = 0; i < 12; i++) {
@@ -268,7 +290,45 @@ vec3 hdWater(vec2 p, vec3 art, bool clear) {
             wn += 1.0;
         }
     }
-    if (outdoors && wn > 0.0) base = clamp(wide / wn + (base - wide / wn) * 1.4, 0.0, 1.0);
+    return wn > 0.0 ? wide / wn : base;
+}
+
+// How much water there is all around, which rounds off the shore's stair
+// steps.
+float shoreAround(vec2 p) {
+    float around = 0.0;
+    for (int i = 0; i < 8; i++) {
+        float a = float(i) * 0.7853982 + 0.3927;
+        around += waterNear(p + vec2(cos(a), sin(a)) * 3.5);
+    }
+    return around / 8.0;
+}
+
+// The water drawn afresh at p: the art's own water colors blended smooth,
+// big soft clouds of light and dark drifting over it with a little sky in
+// the light, fine wisps of light winding through, a sparkle now and then,
+// and white foam breaking along the shore.
+vec3 hdWater(vec2 p, vec3 art, bool clear) {
+    bool outdoors = water.x > 1.5;
+    // Out in the world, the waves: the surface's slope here, which lights
+    // it and bends what's seen through it.
+    vec3 normal = vec3(0.0, 0.0, 1.0);
+    float churn = 0.0;
+#ifdef LEAN_READ
+    vec2 at = p * map.zw;
+    vec4 slope = outdoors ? texture(u_slope, at) : vec4(0.0);
+    vec4 wide = texture(u_wide, at);
+    churn = slope.z;
+    if (outdoors) normal = normalize(vec3(-slope.xy, 1.0));
+    vec3 base = texture(u_soft, at + normal.xy * 2.0 * map.zw).rgb;
+#else
+    if (outdoors) normal = normalize(vec3(-surface(p, churn), 1.0));
+    vec3 base = softWater(p + normal.xy * 2.0, art);
+    vec3 wide = outdoors ? wideWater(p, base) : base;
+#endif
+    // Its darker patches (where the art draws it deeper) set further apart
+    // from the rest.
+    if (outdoors) base = clamp(wide.rgb + (base - wide.rgb) * 1.4, 0.0, 1.0);
     // See-through water: what's under it (the floor, a switch, the steps
     // going in) shows through, softened, and the light plays over it more
     // gently.
@@ -288,7 +348,11 @@ vec3 hdWater(vec2 p, vec3 art, bool clear) {
     // Out in the world, deep water (where Link swims) darker and richer,
     // shallow (where he wades) lighter, as the game's tiles have them.
     if (outdoors) {
+#ifdef LEAN_READ
+        float deep = slope.w;
+#else
         float deep = deepAround(p);
+#endif
         col *= mix(1.07, 0.8, smoothstep(0.0, 1.0, deep));
         // The waves lit by the sun, high to the top left: faces turned to
         // it brighter, the backs of them darker, and glints off the crests.
@@ -319,16 +383,14 @@ vec3 hdWater(vec2 p, vec3 art, bool clear) {
         col += sky * flash * smoothstep(0.9, 0.0, length(wp - at)) * 0.7;
     }
 
-    // The foam: white along the shore, broken up and moving. How much water
-    // there is all around, averaged, rounds off the shore's stair steps.
-    // Soft and faint, a haze fading out from the shore rather than a line
-    // drawn along it.
-    float around = 0.0;
-    for (int i = 0; i < 8; i++) {
-        float a = float(i) * 0.7853982 + 0.3927;
-        around += waterNear(p + vec2(cos(a), sin(a)) * 3.5);
-    }
-    around /= 8.0;
+    // The foam: white along the shore, broken up and moving. Soft and
+    // faint, a haze fading out from the shore rather than a line drawn
+    // along it.
+#ifdef LEAN_READ
+    float around = wide.a;
+#else
+    float around = shoreAround(p);
+#endif
     float broken = 0.5 + 0.5 * smoothstep(0.35, 0.65, fbm(wp / 6.0 + vec2(t * 0.002, -t * 0.0015)));
     float foam = smoothstep(1.0, 0.55, around) * broken;
     col = mix(col, vec3(0.95, 0.98, 1.0), foam * 0.18);
@@ -353,14 +415,8 @@ float lavaNear(vec2 p) {
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-// The lava drawn afresh at p: its own colors blended smooth, churning
-// slowly, a dark crust cooling over it in drifting plates with glowing
-// cracks between, hot spots throbbing, the odd bubble swelling and
-// bursting, and the crust thicker along its banks.
-vec3 hdLava(vec2 p, vec3 art) {
-    vec2 wp = worldAt(p);
-    // Lava's thick: everything on it moves at half the water's pace.
-    float t = waterTime() * 0.5;
+// The lava's own colors around p, blended.
+vec3 softLava(vec2 p, vec3 art) {
     // The art's three colors, its dark red, red and orange, each found
     // among the pixels around and blended in the same measure everywhere,
     // as much of each as shows over time. (The game animates its lava,
@@ -390,7 +446,33 @@ vec3 hdLava(vec2 p, vec3 art) {
     else red = art;
     dark = n3.x > 0.0 ? dark / n3.x : red * vec3(0.64, 0.73, 0.71);
     orange = n3.z > 0.0 ? orange / n3.z : red * vec3(1.1, 3.7, 1.0);
-    vec3 base = dark * 0.28 + red * 0.52 + orange * 0.2;
+    return dark * 0.28 + red * 0.52 + orange * 0.2;
+}
+
+// How much of what's just around p is lava.
+float bankAround(vec2 p) {
+    float around = 0.0;
+    for (int i = 0; i < 8; i++) {
+        float a = float(i) * 0.7853982 + 0.3927;
+        around += lavaNear(p + vec2(cos(a), sin(a)) * 3.0);
+    }
+    return around / 8.0;
+}
+
+// The lava drawn afresh at p: its own colors blended smooth, churning
+// slowly, a dark crust cooling over it in drifting plates with glowing
+// cracks between, hot spots throbbing, the odd bubble swelling and
+// bursting, and the crust thicker along its banks.
+vec3 hdLava(vec2 p, vec3 art) {
+    vec2 wp = worldAt(p);
+    // Lava's thick: everything on it moves at half the water's pace.
+    float t = waterTime() * 0.5;
+#ifdef LEAN_READ
+    vec4 soft = texture(u_soft, p * map.zw);
+    vec3 base = soft.rgb;
+#else
+    vec3 base = softLava(p, art);
+#endif
 
     // The slow churn: the pattern drifting and folding over on itself.
     vec2 q = wp / 30.0;
@@ -432,12 +514,11 @@ vec3 hdLava(vec2 p, vec3 art) {
     }
 
     // Cooler and crusted along its banks.
-    float around = 0.0;
-    for (int i = 0; i < 8; i++) {
-        float a = float(i) * 0.7853982 + 0.3927;
-        around += lavaNear(p + vec2(cos(a), sin(a)) * 3.0);
-    }
-    around /= 8.0;
+#ifdef LEAN_READ
+    float around = soft.a;
+#else
+    float around = bankAround(p);
+#endif
     col = mix(crust, col, 0.35 + 0.65 * smoothstep(0.45, 0.95, around));
     return col;
 }
@@ -511,6 +592,53 @@ vec3 bloom(vec2 p, vec3 c, float near) {
     return c + sum * (1.0 - c) * min(near, 1.0) * 2.0 * air.z;
 }
 
+// The flames' glow at p, all of them together.
+vec3 glowAt(vec2 p) {
+    vec3 glow = vec3(0.0);
+    int n = int(dark.w);
+    for (int i = 0; i < kMaxLights; i++) {
+        if (i >= n) break;
+        vec4 a = lights[i * 2];
+        vec4 b = lights[i * 2 + 1];
+        if (a.w <= 0.0 || b.w <= 0.0) continue;
+        vec2 d = p - a.xy;
+        float g = exp(-dot(d, d) / (2.0 * a.w * a.w));
+        glow += normalize(b.rgb + 0.001) * b.w * g;
+    }
+    return glow;
+}
+
+#ifdef WATER_MAP
+// Whether there's water or lava at p or close enough for the maps to be
+// read here.
+bool wetNear(vec2 p) {
+    for (int i = 0; i < 9; i++) {
+        vec2 d = i == 8 ? vec2(0.0) : vec2(cos(float(i) * 0.7853982), sin(float(i) * 0.7853982)) * 3.0;
+        if (texture(u_mask, onFrame(p + d) * tex.zw).b * 255.0 > 2.5) return true;
+    }
+    return false;
+}
+
+void main() {
+    vec2 p = v_uv * tex.xy;
+    vec3 art = texture(u_frame, v_uv).rgb;
+    o_color = vec4(0.0);
+    if (weather.y > 3.5) {
+        o_color = vec4(glowAt(p), 1.0);
+        return;
+    }
+    if (!wetNear(p)) return;
+    if (weather.y < 1.5) {
+        o_color = air.x > 0.0 && lavaNear(p) > 0.0 ? vec4(softLava(p, art), bankAround(p)) : vec4(softWater(p, art), 0.0);
+    } else if (weather.y < 2.5) {
+        o_color = vec4(wideWater(p, softWater(p, art)), shoreAround(p));
+    } else {
+        float churn;
+        vec2 slope = surface(p, churn);
+        o_color = vec4(slope, churn, deepAround(p));
+    }
+}
+#else
 void main() {
     vec2 p = v_uv * tex.xy;
     vec4 here = texture(u_mask, v_uv);
@@ -593,17 +721,11 @@ void main() {
     }
 
     if (m > 0.5 && look.y > 0.0) {
-        vec3 glow = vec3(0.0);
-        int n = int(dark.w);
-        for (int i = 0; i < kMaxLights; i++) {
-            if (i >= n) break;
-            vec4 a = lights[i * 2];
-            vec4 b = lights[i * 2 + 1];
-            if (a.w <= 0.0 || b.w <= 0.0) continue;
-            vec2 d = p - a.xy;
-            float g = exp(-dot(d, d) / (2.0 * a.w * a.w));
-            glow += normalize(b.rgb + 0.001) * b.w * g;
-        }
+#ifdef LEAN_READ
+        vec3 glow = texture(u_glow, p * map.zw).rgb;
+#else
+        vec3 glow = glowAt(p);
+#endif
         // Screen-blended, so it lifts the dark and never blows out white.
         glow *= look.y;
         c = c + glow * (1.0 - c);
@@ -622,3 +744,4 @@ void main() {
     c += (noise(floor(gl_FragCoord.xy)) - 0.5) / 255.0;
     o_color = vec4(clamp(c, 0.0, 1.0), 1.0);
 }
+#endif

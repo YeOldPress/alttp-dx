@@ -12,7 +12,18 @@ pub extern fn fwrite(ptr: *const anyopaque, size: usize, n: usize, f: *anyopaque
 pub extern fn fseek(f: *anyopaque, off: c_long, whence: c_int) c_int;
 pub extern fn ftell(f: *anyopaque) c_long;
 pub extern fn remove(path: [*:0]const u8) c_int;
-pub extern fn rename(old: [*:0]const u8, new: [*:0]const u8) c_int;
+
+const crt_rename = struct {
+    extern fn rename(old: [*:0]const u8, new: [*:0]const u8) c_int;
+};
+/// platform/sdl2/files.c.
+extern fn files_rename(old: [*:0]const u8, new: [*:0]const u8) c_int;
+
+/// Renames a file over whatever `new` was. The Switch's own won't replace a
+/// file that's there, so it goes round by way of files.c.
+pub fn rename(old: [*:0]const u8, new: [*:0]const u8) c_int {
+    return if (@import("os.zig").is_switch) files_rename(old, new) else crt_rename.rename(old, new);
+}
 
 const SEEK_SET = 0;
 const SEEK_END = 2;

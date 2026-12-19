@@ -1,0 +1,128 @@
+#version 300 es
+precision mediump float;
+precision highp int;
+
+layout(std140) uniform Params
+{
+    highp vec4 src;
+    highp vec4 signal;
+    highp vec4 extra;
+} _50;
+
+uniform highp sampler2D u_texture;
+
+in highp vec2 v_uv;
+layout(location = 0) out highp vec4 o_color;
+in highp vec4 v_color;
+
+highp vec3 yiqAt(highp float x, highp float y)
+{
+    highp vec2 uv = (vec2(floor(x), y) + vec2(0.5)) * _50.src.zw;
+    return mat3(vec3(0.2989999949932098388671875, 0.596000015735626220703125, 0.2109999954700469970703125), vec3(0.58700001239776611328125, -0.273999989032745361328125, -0.5230000019073486328125), vec3(0.114000000059604644775390625, -0.3219999969005584716796875, 0.3120000064373016357421875)) * texture(u_texture, uv).xyz;
+}
+
+highp float phaseAt(highp float x, highp float turn)
+{
+    return ((6.283185482025146484375 * x) / 1.5) + turn;
+}
+
+highp float signalAt(highp float x, highp float y, highp float turn)
+{
+    highp float param = x;
+    highp float param_1 = y;
+    highp vec3 yiq = yiqAt(param, param_1);
+    highp float param_2 = x;
+    highp float param_3 = turn;
+    highp float p = phaseAt(param_2, param_3);
+    return (yiq.x + (yiq.y * cos(p))) + (yiq.z * sin(p));
+}
+
+highp float lumaAt(highp float x, highp float y, highp float turn, highp float width)
+{
+    highp float sum = 0.0;
+    highp float n = 0.0;
+    for (int k = -8; k <= 8; k++)
+    {
+        highp float off = float(k) * 0.25;
+        if (abs(off) > (width * 0.5))
+        {
+            continue;
+        }
+        highp float param = x + off;
+        highp float param_1 = y;
+        highp float param_2 = turn;
+        sum += signalAt(param, param_1, param_2);
+        n += 1.0;
+    }
+    return sum / max(n, 1.0);
+}
+
+highp float hash(inout highp vec3 p)
+{
+    p = fract(p * vec3(443.897003173828125, 441.423004150390625, 437.19500732421875));
+    p += vec3(dot(p, p.yzx + vec3(19.1900005340576171875)));
+    return fract((p.x + p.y) * p.z);
+}
+
+void main()
+{
+    highp float x = v_uv.x * _50.src.x;
+    highp float line = floor(v_uv.y * _50.src.y);
+    highp float turn = 3.1415927410125732421875 * (line + _50.signal.x);
+    highp float param = x;
+    highp float param_1 = line;
+    highp float param_2 = turn;
+    highp float param_3 = _50.signal.w;
+    highp float luma = lumaAt(param, param_1, param_2, param_3);
+    if (_50.extra.x > 0.0)
+    {
+        highp float param_4 = x;
+        highp float param_5 = line;
+        highp float param_6 = turn;
+        highp float param_7 = 4.0;
+        highp float wide = lumaAt(param_4, param_5, param_6, param_7);
+        luma += ((luma - wide) * _50.extra.x);
+    }
+    highp vec2 chroma = vec2(0.0);
+    highp float total = 0.0;
+    highp float sigma = max(_50.signal.z, 0.5);
+    for (int k = -24; k <= 24; k++)
+    {
+        highp float off = float(k) * 0.375;
+        highp float d = off / sigma;
+        if (abs(d) > 3.0)
+        {
+            continue;
+        }
+        highp float w = exp(((-0.5) * d) * d);
+        highp float param_8 = x + off;
+        highp float param_9 = line;
+        highp float param_10 = turn;
+        highp float s = signalAt(param_8, param_9, param_10);
+        highp float param_11 = x + off;
+        highp float param_12 = turn;
+        highp float p = phaseAt(param_11, param_12);
+        chroma += ((vec2(cos(p), sin(p)) * (2.0 * s)) * w);
+        total += w;
+    }
+    chroma /= vec2(max(total, 9.9999997473787516355514526367188e-05));
+    if (_50.extra.y > 0.0)
+    {
+        highp float param_13 = x - 3.0;
+        highp float param_14 = line;
+        highp float param_15 = turn;
+        highp float param_16 = 1.5;
+        luma = mix(luma, lumaAt(param_13, param_14, param_15, param_16), _50.extra.y);
+    }
+    if (_50.extra.z > 0.0)
+    {
+        highp vec3 param_17 = vec3(x * 4.0, line, _50.extra.w);
+        highp float _375 = hash(param_17);
+        luma += ((_375 - 0.5) * _50.extra.z);
+    }
+    highp float param_18 = x;
+    highp float param_19 = line;
+    highp vec3 yiq = mix(yiqAt(param_18, param_19), vec3(luma, chroma), vec3(_50.signal.y));
+    o_color = vec4(clamp(mat3(vec3(1.0), vec3(0.95599997043609619140625, -0.272000014781951904296875, -1.10599994659423828125), vec3(0.620999991893768310546875, -0.647000014781951904296875, 1.70299994945526123046875)) * yiq, vec3(0.0), vec3(1.0)), 1.0) * v_color;
+}
+

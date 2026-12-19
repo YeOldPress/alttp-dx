@@ -5,9 +5,23 @@
 //! This lives at the repo root so that every src/ file falls inside the module
 //! path. The SNES emulation is its own module, reached as `@import("snes")`.
 const builtin = @import("builtin");
+const std = @import("std");
+
+/// The Switch build is freestanding as far as zig knows, so the bits of std
+/// that would normally ask the OS have to be told.
+const freestanding = builtin.os.tag == .freestanding;
+
+pub const std_options: std.Options = if (freestanding) .{
+    .page_size_min = 4096,
+    .page_size_max = 4096,
+} else .{};
+
+/// std.debug.print goes to a log file on the Switch. See os.zig.
+pub const std_options_debug_io: std.Io = if (freestanding) @import("src/os.zig").log_io else std.Options.debug_threaded_io.?.io();
 
 comptime {
     _ = @import("snes");
+    _ = @import("src/os.zig");
     _ = @import("src/util.zig");
     _ = @import("src/config.zig");
     _ = @import("src/variables.zig");
@@ -47,6 +61,7 @@ comptime {
     _ = @import("src/crt.zig");
     _ = @import("src/crt_gpu.zig");
     _ = @import("src/lighting.zig");
+    _ = @import("src/pace.zig");
     _ = @import("src/particles.zig");
     _ = @import("src/achievement_list.zig");
     _ = @import("src/misc.zig");

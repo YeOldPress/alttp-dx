@@ -10,11 +10,17 @@
 //! The result is a texture the size of the screen's picture, which goes on
 //! to the CRT filter or straight to the window in the frame's place.
 //! Without SDL's GPU renderer, lighting.zig lights the frame itself.
+//!
+//! On OpenGL ES (the Switch) light_apply is the lean one, with everything
+//! soft about the water, the lava and the glows drawn between the two passes
+//! at the SNES's own size (shaders/light_soft.frag, the same source), for it
+//! to read back smoothly.
 const std = @import("std");
 const c = @import("sdl.zig").c;
 const lighting = @import("lighting.zig");
 const config = @import("config.zig");
 const particles = @import("particles.zig");
+const in_es = @import("crt_gpu.zig").in_es;
 
 const kMaxLights = lighting.kMaxGpuLights;
 
@@ -50,10 +56,13 @@ pub var g_overbright: f32 = 0.35;
 /// How strong the flames' glow is.
 pub var g_glow: f32 = 1.0;
 
+/// Set once the GPU's found not to keep up with the rest (main.zig's pace).
+pub var g_simple = false;
+
 /// Lighting Quality set to Simple: the light, without walls' shadows or the
 /// flames' glow.
 fn simple() bool {
-    return config.g_config.lighting_quality == 1;
+    return g_simple or config.g_config.lighting_quality == 1;
 }
 
 var g_device: ?*c.SDL_GPUDevice = null;
@@ -82,7 +91,80 @@ var g_out_h: c_int = 0;
 var g_bound: [2]?*c.SDL_Texture = .{ null, null };
 var g_frame_count: u32 = 0;
 
-fn makeShader(spirv: []const u8, msl: []const u8, samplers: u32) ?*c.SDL_GPUShader {
+/// The lean shader's own: the maps of what's soft, which go by light_apply's
+/// names for them, and the noise it reads instead of working it out.
+const Lean = struct {
+    shader: ?*c.SDL_GPUShader = null,
+    state: ?*c.SDL_GPURenderState = null,
+    noise: ?*c.SDL_Texture = null,
+    /// 1 the blended colors, 2 the ones further round, 3 the waves' slope,
+    /// 4 the glows.
+    maps: [4]?*c.SDL_Texture = @splat(null),
+    w: [4]c_int = @splat(0),
+    h: [4]c_int = @splat(0),
+
+    const formats = [4]c.SDL_PixelFormat{ c.SDL_PIXELFORMAT_ARGB8888, c.SDL_PIXELFORMAT_ARGB8888, c.SDL_PIXELFORMAT_RGBA64_FLOAT, c.SDL_PIXELFORMAT_RGBA64_FLOAT };
+
+    fn ensureMaps(self: *Lean, r: *c.SDL_Renderer, w: c_int, h: c_int) bool {
+        for (&self.maps, &self.w, &self.h, formats) |*t, *tw, *th, format| {
+            if (ensure(r, t, tw, th, w, h, format, c.SDL_TEXTUREACCESS_TARGET) == null) return false;
+        }
+        if (self.noise == null) self.noise = makeNoise(r);
+        return self.noise != null;
+    }
+
+    /// Draws the maps this frame has a use for.
+    fn draw(self: *Lean, r: *c.SDL_Renderer, frame: *c.SDL_Texture, src: *const c.SDL_FRect, ap: ApplyParams) void {
+        const water = ap.water[0] > 0;
+        const wanted = [4]bool{ water or ap.air[0] > 0, water, ap.water[0] > 1.5, ap.look[1] > 0 and ap.dark[3] > 0 };
+        for (self.maps, wanted, 1..) |map, want, pass| {
+            if (!want) continue;
+            var params = ap;
+            params.weather[1] = @floatFromInt(pass);
+            _ = c.SDL_SetRenderTarget(r, map);
+            _ = c.SDL_SetGPURenderStateFragmentUniforms(self.state, 0, &params, @sizeOf(ApplyParams));
+            _ = c.SDL_SetGPURenderState(r, self.state);
+            _ = c.SDL_RenderTexture(r, frame, src, null);
+            _ = c.SDL_SetGPURenderState(r, null);
+        }
+        // With nothing glowing, what was there last mustn't be.
+        if (!wanted[3]) {
+            _ = c.SDL_SetRenderTarget(r, self.maps[3]);
+            _ = c.SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
+            _ = c.SDL_RenderClear(r);
+        }
+    }
+
+    fn deinit(self: *Lean) void {
+        if (self.state) |s| c.SDL_DestroyGPURenderState(s);
+        if (self.noise) |t| c.SDL_DestroyTexture(t);
+        for (self.maps) |map| if (map) |t| c.SDL_DestroyTexture(t);
+        if (self.shader) |s| if (g_device) |dev| c.SDL_ReleaseGPUShader(dev, s);
+        self.* = .{};
+    }
+};
+var g_lean: Lean = .{};
+
+const kNoiseSize = 257;
+
+/// light_apply.frag's vhash at each whole number from 0 to 256 both ways,
+/// the last the same as the first.
+fn makeNoise(r: *c.SDL_Renderer) ?*c.SDL_Texture {
+    const S = struct {
+        var px: [kNoiseSize * kNoiseSize]u32 = undefined;
+    };
+    for (0..kNoiseSize) |y| for (0..kNoiseSize) |x| {
+        const v = @sin(@as(f64, @floatFromInt(x % 256)) * 127.1 + @as(f64, @floatFromInt(y % 256)) * 311.7) * 43758.5453;
+        const b: u32 = @intFromFloat((v - @floor(v)) * 255 + 0.5);
+        S.px[y * kNoiseSize + x] = 0xff000000 | b * 0x010101;
+    };
+    const t = c.SDL_CreateTexture(r, c.SDL_PIXELFORMAT_ARGB8888, c.SDL_TEXTUREACCESS_STATIC, kNoiseSize, kNoiseSize) orelse return null;
+    if (c.SDL_UpdateTexture(t, null, &S.px, kNoiseSize * 4)) return t;
+    c.SDL_DestroyTexture(t);
+    return null;
+}
+
+fn makeShader(spirv: []const u8, msl: []const u8, essl: []const u8, samplers: u32) ?*c.SDL_GPUShader {
     const dev = g_device orelse return null;
     var info = std.mem.zeroes(c.SDL_GPUShaderCreateInfo);
     if (g_formats & c.SDL_GPU_SHADERFORMAT_SPIRV != 0) {
@@ -95,6 +177,10 @@ fn makeShader(spirv: []const u8, msl: []const u8, samplers: u32) ?*c.SDL_GPUShad
         info.code_size = msl.len;
         info.entrypoint = "main0";
         info.format = c.SDL_GPU_SHADERFORMAT_MSL;
+    } else if (in_es) {
+        info.code = essl.ptr;
+        info.code_size = essl.len;
+        info.format = c.SDL_GPU_SHADERFORMAT_PRIVATE;
     } else return null;
     info.stage = c.SDL_GPU_SHADERSTAGE_FRAGMENT;
     info.num_samplers = samplers;
@@ -122,11 +208,12 @@ pub fn init(r: *c.SDL_Renderer) void {
     const dev: *c.SDL_GPUDevice = @ptrCast(c.SDL_GetPointerProperty(c.SDL_GetRendererProperties(r), c.SDL_PROP_RENDERER_GPU_DEVICE_POINTER, null) orelse return);
     g_device = dev;
     g_formats = c.SDL_GetGPUShaderFormats(dev);
-    g_map_shader = makeShader(@embedFile("shaders/light_map.frag.spv"), @embedFile("shaders/light_map.frag.msl"), 1);
-    g_apply_shader = makeShader(@embedFile("shaders/light_apply.frag.spv"), @embedFile("shaders/light_apply.frag.msl"), 3);
+    g_map_shader = makeShader(@embedFile("shaders/light_map.frag.spv"), @embedFile("shaders/light_map.frag.msl"), if (in_es) @embedFile("shaders/light_map.frag.essl") else "", 1);
+    g_apply_shader = makeShader(@embedFile("shaders/light_apply.frag.spv"), @embedFile("shaders/light_apply.frag.msl"), if (in_es) @embedFile("shaders/light_apply.frag.essl") else "", 3);
+    if (in_es) g_lean.shader = makeShader("", "", @embedFile("shaders/light_soft.frag.essl"), 4);
     g_nearest = makeSampler(c.SDL_GPU_FILTER_NEAREST);
     g_linear = makeSampler(c.SDL_GPU_FILTER_LINEAR);
-    if (g_map_shader == null or g_apply_shader == null or g_nearest == null or g_linear == null) {
+    if (g_map_shader == null or g_apply_shader == null or g_nearest == null or g_linear == null or (in_es and g_lean.shader == null)) {
         destroy();
         return;
     }
@@ -151,6 +238,7 @@ pub fn destroy() void {
     g_apply_state = null;
     g_map_state = null;
     g_bound = .{ null, null };
+    g_lean.deinit();
     for ([_]*?*c.SDL_Texture{ &g_mask, &g_map, &g_out }) |t| {
         if (t.*) |tex| c.SDL_DestroyTexture(tex);
         t.* = null;
@@ -199,10 +287,30 @@ fn applyState(r: *c.SDL_Renderer, mask: *c.SDL_Texture, map: *c.SDL_Texture) ?*c
     if (g_apply_state != null and g_bound[0] == mask and g_bound[1] == map) return g_apply_state;
     if (g_apply_state) |s| c.SDL_DestroyGPURenderState(s);
     g_apply_state = null;
-    const bindings = [2]c.SDL_GPUTextureSamplerBinding{
+    const given = [2]c.SDL_GPUTextureSamplerBinding{
         .{ .texture = gpuTexture(mask) orelse return null, .sampler = g_nearest },
         .{ .texture = gpuTexture(map) orelse return null, .sampler = g_linear },
     };
+    // The lean one reads the noise and its maps besides, and what draws
+    // those maps, the noise.
+    const bindings = if (in_es) given ++ [5]c.SDL_GPUTextureSamplerBinding{
+        .{ .texture = gpuTexture(g_lean.noise.?) orelse return null, .sampler = g_linear },
+        .{ .texture = gpuTexture(g_lean.maps[0].?) orelse return null, .sampler = g_linear },
+        .{ .texture = gpuTexture(g_lean.maps[1].?) orelse return null, .sampler = g_linear },
+        .{ .texture = gpuTexture(g_lean.maps[2].?) orelse return null, .sampler = g_linear },
+        .{ .texture = gpuTexture(g_lean.maps[3].?) orelse return null, .sampler = g_linear },
+    } else given;
+    if (in_es) {
+        if (g_lean.state) |s| c.SDL_DestroyGPURenderState(s);
+        var soft = std.mem.zeroes(c.SDL_GPURenderStateCreateInfo);
+        soft.fragment_shader = g_lean.shader;
+        soft.num_sampler_bindings = 3;
+        soft.sampler_bindings = &bindings;
+        g_lean.state = c.SDL_CreateGPURenderState(r, &soft) orelse {
+            std.debug.print("Lighting shader: {s}\n", .{c.SDL_GetError()});
+            return null;
+        };
+    }
     var info = std.mem.zeroes(c.SDL_GPURenderStateCreateInfo);
     info.fragment_shader = g_apply_shader;
     info.num_sampler_bindings = bindings.len;
@@ -236,6 +344,7 @@ pub fn apply(r: *c.SDL_Renderer, frame: *c.SDL_Texture, tex_w: c_int, tex_h: c_i
     const mask = ensure(r, &g_mask, &g_mask_w, &g_mask_h, tex_w, tex_h, c.SDL_PIXELFORMAT_ARGB8888, c.SDL_TEXTUREACCESS_STREAMING) orelse return null;
     const map = ensure(r, &g_map, &g_map_w, &g_map_h, w, h, c.SDL_PIXELFORMAT_RGBA64_FLOAT, c.SDL_TEXTUREACCESS_TARGET) orelse return null;
     const out = ensure(r, &g_out, &g_out_w, &g_out_h, w * s, h * s, c.SDL_PIXELFORMAT_ARGB8888, c.SDL_TEXTUREACCESS_TARGET) orelse return null;
+    if (in_es and !g_lean.ensureMaps(r, w, h)) return null;
     const state = applyState(r, mask, map) orelse return null;
 
     const area = c.SDL_Rect{ .x = 0, .y = 0, .w = w, .h = h };
@@ -269,7 +378,6 @@ pub fn apply(r: *c.SDL_Renderer, frame: *c.SDL_Texture, tex_w: c_int, tex_h: c_i
     _ = c.SDL_SetGPURenderState(r, null);
 
     // 2. The frame, lit, at the screen's size.
-    _ = c.SDL_SetRenderTarget(r, out);
     const ap = ApplyParams{
         .tex = .{ fw, fh, 1 / fw, 1 / fh },
         .map = .{ mw, mh, 1 / mw, 1 / mh },
@@ -309,6 +417,8 @@ pub fn apply(r: *c.SDL_Renderer, frame: *c.SDL_Texture, tex_w: c_int, tex_h: c_i
     };
     _ = c.SDL_SetTextureBlendMode(frame, c.SDL_BLENDMODE_NONE);
     _ = c.SDL_SetTextureScaleMode(frame, c.SDL_SCALEMODE_NEAREST);
+    if (in_es) g_lean.draw(r, frame, &src, ap);
+    _ = c.SDL_SetRenderTarget(r, out);
     _ = c.SDL_SetGPURenderStateFragmentUniforms(state, 0, &ap, @sizeOf(ApplyParams));
     _ = c.SDL_SetGPURenderState(r, state);
     _ = c.SDL_RenderTexture(r, frame, &src, null);

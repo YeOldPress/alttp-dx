@@ -1,0 +1,209 @@
+#version 300 es
+precision mediump float;
+precision highp int;
+
+layout(std140) uniform Params
+{
+    highp vec4 src;
+    highp vec4 dst;
+    highp vec4 beam;
+    highp vec4 signal;
+} _51;
+
+uniform highp sampler2D u_texture;
+
+in highp vec2 v_uv;
+layout(location = 0) out highp vec4 o_color;
+in highp vec4 v_color;
+
+highp vec3 fetch(highp float x, highp float y)
+{
+    highp vec2 uv = (vec2(x, y) + vec2(0.5)) * _51.src.zw;
+    return texture(u_texture, uv).xyz;
+}
+
+highp vec3 lineColor(highp float x, highp float y)
+{
+    highp float px = x - 0.5;
+    highp float x0 = floor(px);
+    highp float f = px - x0;
+    highp float k = clamp(((f - 0.5) * 4.0) + 0.5, 0.0, 1.0);
+    highp float param = x0;
+    highp float param_1 = y;
+    highp float param_2 = x0 + 1.0;
+    highp float param_3 = y;
+    highp vec3 sharp = mix(fetch(param, param_1), fetch(param_2, param_3), vec3(k));
+    bool _110 = _51.signal.x <= 0.0;
+    bool _117;
+    if (_110)
+    {
+        _117 = _51.signal.y <= 0.0;
+    }
+    else
+    {
+        _117 = _110;
+    }
+    if (_117)
+    {
+        return sharp;
+    }
+    highp float n = floor(x);
+    highp vec3 yiq = mat3(vec3(0.2989999949932098388671875, 0.596000015735626220703125, 0.2109999954700469970703125), vec3(0.58700001239776611328125, -0.273999989032745361328125, -0.5230000019073486328125), vec3(0.114000000059604644775390625, -0.3219999969005584716796875, 0.3120000064373016357421875)) * sharp;
+    highp float l = _51.signal.x;
+    highp float param_4 = n - 1.0;
+    highp float param_5 = y;
+    highp float param_6 = n;
+    highp float param_7 = y;
+    highp float param_8 = n + 1.0;
+    highp float param_9 = y;
+    highp float luma = (((mat3(vec3(0.2989999949932098388671875, 0.596000015735626220703125, 0.2109999954700469970703125), vec3(0.58700001239776611328125, -0.273999989032745361328125, -0.5230000019073486328125), vec3(0.114000000059604644775390625, -0.3219999969005584716796875, 0.3120000064373016357421875)) * fetch(param_4, param_5)).x * (l * 0.5)) + ((mat3(vec3(0.2989999949932098388671875, 0.596000015735626220703125, 0.2109999954700469970703125), vec3(0.58700001239776611328125, -0.273999989032745361328125, -0.5230000019073486328125), vec3(0.114000000059604644775390625, -0.3219999969005584716796875, 0.3120000064373016357421875)) * fetch(param_6, param_7)).x * (1.0 - l))) + ((mat3(vec3(0.2989999949932098388671875, 0.596000015735626220703125, 0.2109999954700469970703125), vec3(0.58700001239776611328125, -0.273999989032745361328125, -0.5230000019073486328125), vec3(0.114000000059604644775390625, -0.3219999969005584716796875, 0.3120000064373016357421875)) * fetch(param_8, param_9)).x * (l * 0.5));
+    highp vec2 chroma = yiq.yz;
+    if (_51.signal.y > 0.0)
+    {
+        highp vec2 sum = vec2(0.0);
+        highp float total = 0.0;
+        for (int i = -4; i <= 4; i++)
+        {
+            highp float d = float(i) / _51.signal.y;
+            highp float w = exp(((-0.5) * d) * d);
+            highp float param_10 = n + float(i);
+            highp float param_11 = y;
+            sum += ((mat3(vec3(0.2989999949932098388671875, 0.596000015735626220703125, 0.2109999954700469970703125), vec3(0.58700001239776611328125, -0.273999989032745361328125, -0.5230000019073486328125), vec3(0.114000000059604644775390625, -0.3219999969005584716796875, 0.3120000064373016357421875)) * fetch(param_10, param_11)).yz * w);
+            total += w;
+        }
+        chroma = sum / vec2(total);
+    }
+    return mat3(vec3(1.0), vec3(0.95599997043609619140625, -0.272000014781951904296875, -1.10599994659423828125), vec3(0.620999991893768310546875, -0.647000014781951904296875, 1.70299994945526123046875)) * vec3(mix(yiq.x, luma, step(9.9999997473787516355514526367188e-05, l)), chroma);
+}
+
+highp vec3 toLinear(highp vec3 c)
+{
+    return pow(max(c, vec3(0.0)), vec3(2.400000095367431640625));
+}
+
+highp vec3 spot(highp float d, highp vec3 w)
+{
+    highp vec3 t = vec3(d) / w;
+    return exp((t * (-0.5)) * t) / (w * 2.5066282749176025390625);
+}
+
+highp vec3 beamAt(highp float x, highp float y)
+{
+    highp float py = y - 0.5;
+    highp float y0 = floor(py);
+    highp float t = py - y0;
+    highp float param = x;
+    highp float param_1 = y0;
+    highp vec3 param_2 = lineColor(param, param_1);
+    highp vec3 c0 = toLinear(param_2);
+    if (_51.beam.y <= 0.0)
+    {
+        highp float param_3 = x;
+        highp float param_4 = floor(y);
+        highp vec3 param_5 = lineColor(param_3, param_4);
+        return toLinear(param_5);
+    }
+    highp float param_6 = x;
+    highp float param_7 = y0 + 1.0;
+    highp vec3 param_8 = lineColor(param_6, param_7);
+    highp vec3 c1 = toLinear(param_8);
+    highp vec3 w0 = mix(vec3(_51.beam.x), vec3(_51.beam.y), sqrt(c0));
+    highp vec3 w1 = mix(vec3(_51.beam.x), vec3(_51.beam.y), sqrt(c1));
+    highp float param_9 = t;
+    highp vec3 param_10 = w0;
+    highp float param_11 = 1.0 - t;
+    highp vec3 param_12 = w1;
+    return (c0 * spot(param_9, param_10)) + (c1 * spot(param_11, param_12));
+}
+
+highp vec3 mask(highp vec2 op)
+{
+    int type = int(_51.dst.z + 0.5);
+    highp float dark = _51.dst.w;
+    int x = int(op.x);
+    int y = int(op.y);
+    highp float scale = _51.dst.y * _51.src.w;
+    if (type == 1)
+    {
+        int c = x % 3;
+        return mix(vec3(dark), vec3(1.0), vec3(float(c == 0), float(c == 1), float(c == 2)));
+    }
+    if (type == 2)
+    {
+        int c_1 = x % 3;
+        highp vec3 m = mix(vec3(dark), vec3(1.0), vec3(float(c_1 == 0), float(c_1 == 1), float(c_1 == 2)));
+        int h = max(int(scale + 0.5), 2);
+        int shift = ((x / 3) % 2) * (h / 2);
+        if (((y + shift) % h) == (h - 1))
+        {
+            m *= dark;
+        }
+        return m;
+    }
+    if (type == 3)
+    {
+        int c_2 = (x + ((y % 2) * 2)) % 3;
+        return mix(vec3(dark), vec3(1.0), vec3(float(c_2 == 0), float(c_2 == 1), float(c_2 == 2)));
+    }
+    if (type == 4)
+    {
+        int s = max(int(scale + 0.5), 2);
+        bool _508 = (x % s) == (s - 1);
+        bool _518;
+        if (!_508)
+        {
+            _518 = (y % s) == (s - 1);
+        }
+        else
+        {
+            _518 = _508;
+        }
+        bool gap = _518;
+        return vec3(gap ? dark : 1.0);
+    }
+    return vec3(1.0);
+}
+
+highp vec3 toGamma(highp vec3 c)
+{
+    return pow(max(c, vec3(0.0)), vec3(0.4545454680919647216796875));
+}
+
+void main()
+{
+    highp vec2 pos = v_uv * _51.src.xy;
+    highp vec3 col;
+    if (_51.signal.z != 0.0)
+    {
+        highp float param = pos.x + _51.signal.z;
+        highp float param_1 = pos.y;
+        col.x = beamAt(param, param_1).x;
+        highp float param_2 = pos.x;
+        highp float param_3 = pos.y;
+        col.y = beamAt(param_2, param_3).y;
+        highp float param_4 = pos.x - _51.signal.z;
+        highp float param_5 = pos.y;
+        col.z = beamAt(param_4, param_5).z;
+    }
+    else
+    {
+        highp float param_6 = pos.x;
+        highp float param_7 = pos.y;
+        col = beamAt(param_6, param_7);
+    }
+    highp vec2 param_8 = v_uv * _51.dst.xy;
+    col *= mask(param_8);
+    col *= _51.beam.z;
+    highp vec2 d = (v_uv * 2.0) - vec2(1.0);
+    col *= max(1.0 - ((_51.beam.w * dot(d, d)) * 0.5), 0.0);
+    if (_51.signal.w > 0.0)
+    {
+        o_color = vec4(col * _51.signal.w, 1.0) * v_color;
+    }
+    else
+    {
+        highp vec3 param_9 = col;
+        o_color = vec4(toGamma(param_9), 1.0) * v_color;
+    }
+}
+

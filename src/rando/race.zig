@@ -102,7 +102,7 @@ pub fn spoilersAbout(s: Spoilers) []const u8 {
 // ------------------------------------------------------------ the file
 
 fn random(buf: []u8) void {
-    std.Io.Threaded.global_single_threaded.io().random(buf);
+    @import("../os.zig").random(buf);
 }
 
 /// What a race file keeps of `r`, before it's scrambled or encrypted.

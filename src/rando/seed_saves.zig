@@ -11,14 +11,11 @@ const std = @import("std");
 const save = @import("save.zig");
 const options = @import("options.zig");
 const fileio = @import("../fileio.zig");
+const os = @import("../os.zig");
 
 pub const Settings = save.Settings;
 pub const kFileLen = 0x500;
 const kSramLen = save.kSramLen;
-
-fn io() std.Io {
-    return std.Io.Threaded.global_single_threaded.io();
-}
 
 // ------------------------------------------------------------ the file
 
@@ -176,13 +173,12 @@ pub const Entry = struct {
 
 /// The seeds being played, newest first, in `out`. How many there are.
 pub fn list(out: []Entry) usize {
-    var dir = std.Io.Dir.cwd().openDir(io(), save.kDir, .{ .iterate = true }) catch return 0;
-    defer dir.close(io());
-    var it = dir.iterate();
+    var dir = os.Folders.open(save.kDir) orelse return 0;
+    defer dir.close();
     var n: usize = 0;
-    while (it.next(io()) catch null) |e| {
-        if (e.kind != .directory or n == out.len) continue;
-        if (load(e.name, &out[n])) n += 1;
+    while (dir.next()) |name| {
+        if (n == out.len) continue;
+        if (load(name, &out[n])) n += 1;
     }
     std.mem.sort(Entry, out[0..n], {}, struct {
         fn newer(_: void, a: Entry, b: Entry) bool {
@@ -207,8 +203,7 @@ fn load(folder: []const u8, out: *Entry) bool {
     out.* = .{ .block = f.*, .seed = info.seed, .settings = info.settings, .version = info.version, .race = info.race };
     @memcpy(out.folder_buf[0..folder.len], folder);
     out.folder_len = folder.len;
-    const st = std.Io.Dir.cwd().statFile(io(), path, .{}) catch return true;
-    out.played = st.mtime.nanoseconds;
+    out.played = os.modified(path) orelse return true;
     return true;
 }
 
@@ -243,8 +238,7 @@ fn loadRace(folder: []const u8, out: *Entry) bool {
     }
     @memcpy(out.folder_buf[0..folder.len], folder);
     out.folder_len = folder.len;
-    const st = std.Io.Dir.cwd().statFile(io(), path, .{}) catch return true;
-    out.played = st.mtime.nanoseconds;
+    out.played = os.modified(path) orelse return true;
     return true;
 }
 
@@ -286,7 +280,7 @@ pub fn newRun(buf: []u8, s: u64, settings: ?Settings) ![]const u8 {
         const sram_path = try std.fmt.bufPrintSentinel(&pbuf, "{s}/sram.dat", .{path}, 0);
         var sram: [kSramLen]u8 = undefined;
         if (readSram(sram_path, &sram) and fileIn(&sram) != null) continue;
-        try std.Io.Dir.cwd().createDirPath(io(), path);
+        try os.makePath(path);
         return path;
     }
     return error.TooMany;
@@ -304,7 +298,7 @@ pub fn raceRun(buf: []u8, code: [5]u8, create: bool) !struct { dir: []const u8, 
     const sram_path = try std.fmt.bufPrintSentinel(&pbuf, "{s}/sram.dat", .{path}, 0);
     var sram: [kSramLen]u8 = undefined;
     const has_file = readSram(sram_path, &sram) and fileIn(&sram) != null;
-    if (create) try std.Io.Dir.cwd().createDirPath(io(), path);
+    if (create) try os.makePath(path);
     return .{ .dir = path, .has_file = has_file };
 }
 
@@ -318,7 +312,7 @@ pub fn remove(folder: []const u8) !void {
     // Never anything but one folder inside saves/rando.
     if (folder.len == 0 or std.mem.indexOfAny(u8, folder, "/\\") != null or std.mem.eql(u8, folder, "..") or std.mem.eql(u8, folder, ".")) return error.BadName;
     var buf: [160]u8 = undefined;
-    try std.Io.Dir.cwd().deleteTree(io(), pathOf(&buf, folder));
+    try os.deleteTree(pathOf(&buf, folder));
 }
 
 // ------------------------------------------------- from older versions
@@ -379,10 +373,7 @@ fn place(f: *const [kFileLen]u8, from: []const u8) bool {
     var pbuf: [160]u8 = undefined;
     const path = std.fmt.bufPrintSentinel(&pbuf, "{s}/sram.dat", .{dir}, 0) catch return false;
     if (!writeSram(path, &sram)) return false;
-    const cwd = std.Io.Dir.cwd();
-    if (cwd.statFile(io(), from, .{})) |st| {
-        cwd.setTimestamps(io(), path, .{ .modify_timestamp = .{ .new = st.mtime } }) catch {};
-    } else |_| {}
+    os.copyModified(from, path);
     return true;
 }
 
@@ -412,12 +403,16 @@ pub fn ago(buf: []u8, then: i96, at: i96) []const u8 {
 
 /// The time now, in nanoseconds since 1970.
 pub fn now() i96 {
-    return std.Io.Clock.real.now(io()).nanoseconds;
+    return os.now();
 }
 
 // --------------------------------------------------------------- tests
 
 const testing = std.testing;
+
+fn io() std.Io {
+    return std.Io.Threaded.global_single_threaded.io();
+}
 
 /// A made file of seed `s`, named LINK.
 fn testFile(s: u64, settings: Settings) [kFileLen]u8 {

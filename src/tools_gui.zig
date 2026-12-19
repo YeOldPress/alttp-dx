@@ -583,7 +583,7 @@ fn startJob(alloc: std.mem.Allocator, st: *State, job: Job) void {
     g_job_screen = st.screen;
     g_job_language = if (job == .build and args.language_count != 0) args.languages[0] else null;
     g_job_running.store(true, .release);
-    const t = std.Thread.spawn(.{}, jobThread, .{ alloc, args }) catch {
+    const t = @import("os.zig").Thread.spawn(.{}, jobThread, .{ alloc, args }) catch {
         g_job_running.store(false, .release);
         args.free(alloc);
         g_logger.err("Could not start the job.", .{});

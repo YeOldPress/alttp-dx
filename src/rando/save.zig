@@ -321,7 +321,7 @@ pub fn clear(block: []u8) void {
 pub fn parseSeed(text: []const u8) ?u64 {
     if (std.ascii.eqlIgnoreCase(text, "random")) {
         var b: [8]u8 = undefined;
-        std.Io.Threaded.global_single_threaded.io().random(&b);
+        @import("../os.zig").random(&b);
         return std.mem.readInt(u64, &b, .little);
     }
     return std.fmt.parseInt(u64, text, 10) catch null;

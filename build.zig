@@ -56,6 +56,9 @@ pub fn build(b: *std.Build) void {
         "Directory holding the SDL3 import library or shared library",
     );
     const optimize = b.standardOptimizeOption(.{});
+    // The Switch's SDL is SDL2. This builds the game against it through a
+    // layer that keeps SDL3's API, so it can be tried on a desktop first.
+    const use_sdl2 = b.option(bool, "sdl2", "Build the game on SDL2 through the SDL3 compatibility layer") orelse false;
 
     // What this build is, for the updater to hold up against what's been
     // released: the tag or "nightly", and the commit. The release workflow
@@ -96,6 +99,27 @@ pub fn build(b: *std.Build) void {
     sdl_c.addIncludePath(b.path("."));
     addSdlIncludes(b, sdl_c);
     const sdl_c_mod = sdl_c.createModule();
+
+    // What the game sees as SDL. Normally that is SDL3 itself; with -Dsdl2 it
+    // is compat.zig, which takes SDL3's types and constants from sdl_c and
+    // implements the functions on SDL2.
+    const game_sdl_mod = if (use_sdl2) blk: {
+        const sdl2_c = b.addTranslateC(.{
+            .root_source_file = b.path("src/platform/sdl2/sdl2_c.h"),
+            .target = target,
+            .optimize = optimize,
+        });
+        addPkgIncludes(b, sdl2_c, "sdl2");
+        const m = b.createModule(.{
+            .root_source_file = b.path("src/platform/sdl2/compat.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        m.addImport("sdl3", sdl_c_mod);
+        m.addImport("sdl2", sdl2_c.createModule());
+        break :blk m;
+    } else sdl_c_mod;
 
     const exe = b.addExecutable(.{
         .name = "zelda3",
@@ -161,13 +185,14 @@ pub fn build(b: *std.Build) void {
     });
     zig_obj.root_module.addIncludePath(b.path("."));
     zig_obj.root_module.addImport("snes", snes_mod);
-    zig_obj.root_module.addImport("sdl_c", sdl_c_mod);
+    zig_obj.root_module.addImport("sdl_c", game_sdl_mod);
     zig_obj.root_module.addImport("default_ini", default_ini);
     zig_obj.root_module.addImport("release_notes", release_notes);
     zig_obj.root_module.addImport("tools_fonts", tools_fonts);
     zig_obj.root_module.addOptions("build_info", build_info);
     exe.root_module.addObject(zig_obj);
     exe.root_module.addCSourceFile(.{ .file = b.path("src/tools_truetype.c"), .flags = &c_flags });
+    if (use_sdl2) exe.root_module.addCSourceFile(.{ .file = b.path("src/platform/sdl2/files.c"), .flags = &c_flags });
 
     const tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -200,7 +225,7 @@ pub fn build(b: *std.Build) void {
         // needs no include path into the (now header-free) source tree.
         tests.root_module.addCSourceFile(.{ .file = .{ .cwd_relative = path }, .flags = &c_flags });
     }
-    // The CRT shaders, from GLSL to the SPIR-V and MSL the game embeds. Only
+    // The CRT shaders, from GLSL to the SPIR-V, MSL and ESSL the game embeds. Only
     // needed after changing src/shaders/*.frag; the results are committed.
     const shaders_step = b.step("shaders", "Rebuild the CRT shaders (needs glslangValidator and spirv-cross)");
     for ([_][]const u8{ "crt", "ntsc", "xbr", "light_map", "light_apply" }) |name| {
@@ -210,6 +235,26 @@ pub fn build(b: *std.Build) void {
         const msl = b.addSystemCommand(&.{ "spirv-cross", spv_path, "--msl", "--msl-version", "20000", "--msl-decoration-binding", "--output", b.fmt("src/shaders/{s}.frag.msl", .{name}) });
         msl.step.dependOn(&spv.step);
         shaders_step.dependOn(&msl.step);
+        // OpenGL ES's, for SDL2 (src/platform/sdl2/gles.zig).
+        if (std.mem.eql(u8, name, "light_apply")) continue;
+        const essl = b.addSystemCommand(&.{ "spirv-cross", spv_path, "--es", "--version", "300", "--output", b.fmt("src/shaders/{s}.frag.essl", .{name}) });
+        essl.step.dependOn(&spv.step);
+        shaders_step.dependOn(&essl.step);
+    }
+    // light_apply's is the lean one, and comes with the maps it reads.
+    for ([_]struct { []const u8, []const []const u8 }{
+        .{ "light_apply", &.{"-DLEAN"} },
+        .{ "light_soft", &.{ "-DLEAN", "-DWATER_MAP" } },
+    }) |lean| {
+        const spv = b.addSystemCommand(&.{ "glslangValidator", "-V", "--target-env", "vulkan1.0" });
+        spv.addArgs(lean[1]);
+        spv.addArg("-o");
+        const spv_out = spv.addOutputFileArg("lean.spv");
+        spv.addFileArg(b.path("src/shaders/light_apply.frag"));
+        const essl = b.addSystemCommand(&.{"spirv-cross"});
+        essl.addFileArg(spv_out);
+        essl.addArgs(&.{ "--es", "--version", "300", "--output", b.fmt("src/shaders/{s}.frag.essl", .{lean[0]}) });
+        shaders_step.dependOn(&essl.step);
     }
 
     const test_step = b.step("test", "Run tests for the ported Zig modules");
@@ -267,7 +312,7 @@ pub fn build(b: *std.Build) void {
     for ([_]*std.Build.Module{ exe.root_module, zig_obj.root_module, tests.root_module }) |m| {
         addSdlIncludes(b, m);
     }
-    linkSdlLibs(b, exe.root_module);
+    if (use_sdl2) linkPkgLibs(b, exe.root_module, "sdl2", "SDL2") else linkSdlLibs(b, exe.root_module);
     linkSdlLibs(b, tests.root_module);
     exe.root_module.linkSystemLibrary("m", .{});
     tests.root_module.linkSystemLibrary("m", .{});
@@ -342,6 +387,159 @@ pub fn build(b: *std.Build) void {
     run_cmd.addPassthruArgs();
     const run_step = b.step("run", "Build and run zelda3");
     run_step.dependOn(&run_cmd.step);
+
+    addSwitch(b, optimize, version, &.{
+        .{ "default_ini", default_ini },
+        .{ "release_notes", release_notes },
+        .{ "tools_fonts", tools_fonts },
+        .{ "build_info", build_info.createModule() },
+    });
+}
+
+// Nintendo Switch homebrew, as a .nro for the homebrew menu. Zig has no
+// target for the Switch's OS, so the game is built as a freestanding ARM64
+// object against devkitPro's newlib, libnx and SDL2, and devkitA64's gcc
+// links it the way every other libnx program is linked. The game itself
+// still talks SDL3; src/platform/sdl2/compat.zig turns that into SDL2.
+fn addSwitch(b: *std.Build, optimize: std.builtin.OptimizeMode, version: []const u8, shared: []const struct { []const u8, *std.Build.Module }) void {
+    const dkp = b.graph.environ_map.get("DEVKITPRO") orelse "/opt/devkitpro";
+    const newlib = b.pathJoin(&.{ dkp, "devkitA64/aarch64-none-elf" });
+    const libnx = b.pathJoin(&.{ dkp, "libnx" });
+    const portlibs = b.pathJoin(&.{ dkp, "portlibs/switch" });
+
+    const target = b.resolveTargetQuery(.{
+        .cpu_arch = .aarch64,
+        .os_tag = .freestanding,
+        .cpu_model = .{ .explicit = &std.Target.aarch64.cpu.cortex_a57 },
+        .cpu_features_add = std.Target.aarch64.featureSet(&.{ .crc, .crypto }),
+    });
+
+    // Tells zig where newlib is, in place of a libc of its own.
+    const libc_file = b.addWriteFiles().add("switch-libc.txt", b.fmt(
+        \\include_dir={0s}/include
+        \\sys_include_dir={0s}/include
+        \\cc_dir=
+        \\crt_dir={0s}/lib
+        \\msvc_lib_dir=
+        \\kernel32_lib_dir=
+        \\darwin_sdk_dir=
+        \\
+    , .{newlib}));
+
+    const includes = [_][]const u8{
+        b.pathJoin(&.{ newlib, "include" }),
+        b.pathJoin(&.{ libnx, "include" }),
+        b.pathJoin(&.{ portlibs, "include" }),
+    };
+
+    // SDL3's headers are only read for their types and constants, so the
+    // host's copy serves; nothing links against SDL3 here.
+    const sdl3_c = b.addTranslateC(.{
+        .root_source_file = b.path("src/sdl_c.h"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = false,
+    });
+    sdl3_c.addIncludePath(b.path("."));
+    addSdlIncludes(b, sdl3_c);
+    const sdl2_c = b.addTranslateC(.{
+        .root_source_file = b.path("src/platform/sdl2/sdl2_c.h"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = false,
+    });
+    sdl2_c.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ portlibs, "include/SDL2" }) });
+    for ([_]*std.Build.Step.TranslateC{ sdl3_c, sdl2_c }) |t| {
+        for (includes) |dir| t.addSystemIncludePath(.{ .cwd_relative = dir });
+        t.defineCMacro("__SWITCH__", "1");
+    }
+    const sdl_mod = b.createModule(.{
+        .root_source_file = b.path("src/platform/sdl2/compat.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    sdl_mod.addImport("sdl3", sdl3_c.createModule());
+    sdl_mod.addImport("sdl2", sdl2_c.createModule());
+
+    const snes_mod = b.createModule(.{
+        .root_source_file = b.path("snes/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    const obj = b.addObject(.{
+        .name = "zelda3-switch",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("zelda_zig.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .pic = true,
+        }),
+    });
+    obj.setLibCFile(libc_file);
+    obj.root_module.addIncludePath(b.path("."));
+    for (includes) |dir| obj.root_module.addSystemIncludePath(.{ .cwd_relative = dir });
+    obj.root_module.addCMacro("__SWITCH__", "1");
+    obj.root_module.addImport("snes", snes_mod);
+    for (shared) |m| obj.root_module.addImport(m[0], m[1]);
+    obj.root_module.addImport("sdl_c", sdl_mod);
+
+    const gcc = b.pathJoin(&.{ dkp, "devkitA64/bin/aarch64-none-elf-gcc" });
+    const link = b.addSystemCommand(&.{
+        gcc,
+        b.fmt("-specs={s}/switch.specs", .{libnx}),
+        "-march=armv8-a+crc+crypto",
+        "-mtune=cortex-a57",
+        "-mtp=soft",
+        "-fPIE",
+    });
+    // switch.specs finds libnx's crt0 and linker script through $DEVKITPRO.
+    link.setEnvironmentVariable("DEVKITPRO", dkp);
+    link.addFileArg(obj.getEmittedBin());
+    // The C goes to devkitA64's own compiler, and not into the zig object:
+    // zig merging the two into one has come out with the wrong addresses in
+    // it.
+    link.addPrefixedDirectoryArg("-I", .{ .cwd_relative = b.pathJoin(&.{ libnx, "include" }) });
+    link.addPrefixedDirectoryArg("-I", .{ .cwd_relative = b.pathJoin(&.{ portlibs, "include/SDL2" }) });
+    link.addPrefixedDirectoryArg("-I", b.path("."));
+    link.addArgs(&.{ "-D__SWITCH__", "-O2", "-std=gnu11", "-w" });
+    for (c_sources ++ [_][]const u8{
+        "src/tools_truetype.c",
+        "src/platform/sdl2/files.c",
+        "src/platform/switch/system.c",
+    }) |file| link.addFileArg(b.path(file));
+    link.addArgs(&.{
+        b.fmt("-L{s}/lib", .{portlibs}),
+        b.fmt("-L{s}/lib", .{libnx}),
+        // sdl2.pc's list, in its order.
+        "-lSDL2",
+        "-lEGL",
+        "-lstdc++",
+        "-lglapi",
+        "-ldrm_nouveau",
+        "-lnx",
+        "-lm",
+        "-o",
+    });
+    const elf = link.addOutputFileArg("zelda3.elf");
+
+    const nacp_cmd = b.addSystemCommand(&.{ b.pathJoin(&.{ dkp, "tools/bin/nacptool" }), "--create", "ALTTP-DX", "YeOldPress", version });
+    const nacp = nacp_cmd.addOutputFileArg("zelda3.nacp");
+
+    const nro_cmd = b.addSystemCommand(&.{b.pathJoin(&.{ dkp, "tools/bin/elf2nro" })});
+    nro_cmd.addFileArg(elf);
+    const nro = nro_cmd.addOutputFileArg("zelda3.nro");
+    // An icon of your own, 256x256, if there's one there: none comes with the
+    // source. Otherwise libnx's plain one.
+    const own_icon = "src/platform/switch/icon.jpg";
+    const has_own = if (b.root.access(b.graph.io, own_icon, .{})) true else |_| false;
+    nro_cmd.addPrefixedFileArg("--icon=", if (has_own) b.path(own_icon) else .{ .cwd_relative = b.pathJoin(&.{ libnx, "default_icon.jpg" }) });
+    nro_cmd.addPrefixedFileArg("--nacp=", nacp);
+
+    const install = b.addInstallFileWithDir(nro, .{ .custom = "switch" }, "zelda3.nro");
+    b.step("switch", "Build zelda3.nro for Nintendo Switch homebrew (needs devkitPro)").dependOn(&install.step);
 }
 
 // SDL3 is a system dependency. It ships no sdl3-config, so the paths come from
@@ -354,7 +552,11 @@ fn addSdlIncludes(b: *std.Build, m: anytype) void {
         m.addIncludePath(.{ .cwd_relative = dir });
         return;
     }
-    const cflags = sdl3PkgConfig(b, "--cflags") orelse return;
+    addPkgIncludes(b, m, "sdl3");
+}
+
+fn addPkgIncludes(b: *std.Build, m: anytype, pkg: []const u8) void {
+    const cflags = pkgConfig(b, "--cflags", pkg) orelse return;
     var it = std.mem.tokenizeAny(u8, cflags, " \r\n");
     while (it.next()) |arg| {
         if (std.mem.startsWith(u8, arg, "-I")) {
@@ -379,8 +581,13 @@ fn linkSdlLibs(b: *std.Build, m: *std.Build.Module) void {
         m.linkSystemLibrary("SDL3", .{});
         return;
     }
-    const libs = sdl3PkgConfig(b, "--libs") orelse {
-        m.linkSystemLibrary("SDL3", .{});
+    linkPkgLibs(b, m, "sdl3", "SDL3");
+}
+
+/// The libraries pkg-config names for `pkg`, or a bare -l`lib` without it.
+fn linkPkgLibs(b: *std.Build, m: *std.Build.Module, pkg: []const u8, lib: []const u8) void {
+    const libs = pkgConfig(b, "--libs", pkg) orelse {
+        m.linkSystemLibrary(lib, .{});
         return;
     };
     var it = std.mem.tokenizeAny(u8, libs, " \r\n");
@@ -393,11 +600,11 @@ fn linkSdlLibs(b: *std.Build, m: *std.Build.Module) void {
     }
 }
 
-/// Null when pkg-config is missing or knows nothing about sdl3, so the caller
-/// can fall back to a plain -lSDL3 and let the linker look in the usual places.
-fn sdl3PkgConfig(b: *std.Build, arg: []const u8) ?[]const u8 {
+/// Null when pkg-config is missing or knows nothing about `pkg`, so the caller
+/// can fall back to a plain -l and let the linker look in the usual places.
+fn pkgConfig(b: *std.Build, arg: []const u8, pkg: []const u8) ?[]const u8 {
     const exe_path = b.findProgram(.{ .names = &.{"pkg-config"} }) orelse return null;
-    // A nonzero exit (no sdl3.pc installed) comes back as an error, not a code.
+    // A nonzero exit (no .pc file installed) comes back as an error, not a code.
     var code: u8 = undefined;
-    return b.runAllowFail(&.{ exe_path, arg, "sdl3" }, &code, .ignore) catch null;
+    return b.runAllowFail(&.{ exe_path, arg, pkg }, &code, .ignore) catch null;
 }

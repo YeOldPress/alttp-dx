@@ -793,7 +793,7 @@ pub fn draw(page: *const P.Page, t: f32, current: []const u8) void {
     if (importPicked()) {
         p.text(.subtitle, x, kRight.y + 18, P.kGoldHi, "Import a Pack");
         var say_buf: [200]u8 = undefined;
-        const say = std.fmt.bufPrint(&say_buf, "Drop a pack's folder, .zip or .7z on this window, or press {s} to browse for one. It's kept beside your other packs, in a folder of its own, and plays from then on.", .{pad_names.current.confirm()}) catch "";
+        const say = if (!@import("os.zig").has_desktop) "Copy a pack's .zip or .7z to the game's folder, then press A. The newest one there is put beside your other packs, in a folder of its own, and plays from then on." else std.fmt.bufPrint(&say_buf, "Drop a pack's folder, .zip or .7z on this window, or press {s} to browse for one. It's kept beside your other packs, in a folder of its own, and plays from then on.", .{pad_names.current.confirm()}) catch "";
         _ = page.wrap(.body, x, kRight.y + 60, kRight.w - 44, 22, P.kMuted, say, 5);
         return;
     }

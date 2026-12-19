@@ -151,7 +151,7 @@ pub fn typing() bool {
 /// typed in, though.
 fn roll() u64 {
     var b: [8]u8 = undefined;
-    std.Io.Threaded.global_single_threaded.io().random(&b);
+    @import("os.zig").random(&b);
     return 1 + std.mem.readInt(u64, &b, .little) % 999_999_999;
 }
 

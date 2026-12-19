@@ -9,6 +9,7 @@
 const std = @import("std");
 const c = @import("sdl.zig").c;
 const fileio = @import("fileio.zig");
+const os = @import("os.zig");
 const png = @import("png.zig");
 
 /// Where the banner comes from: the header of Nintendo's anniversary page.
@@ -47,8 +48,9 @@ pub fn phase() Phase {
 /// with no network isn't asked again sixty times a second.
 pub fn want(on: bool) void {
     if (!on or phase() != .idle or g_tex != null or fileio.exists(kPath)) return;
+    if (!os.has_network) return;
     g_phase.store(.fetching, .release);
-    const t = std.Thread.spawn(.{}, fetchThread, .{}) catch {
+    const t = os.Thread.spawn(.{}, fetchThread, .{}) catch {
         g_phase.store(.failed, .release);
         return;
     };

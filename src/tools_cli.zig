@@ -90,6 +90,8 @@ pub fn wantsWindow(args: []const [:0]const u8) bool {
 
 /// Runs `f` with a writer to stdout, flushed after.
 fn toStdout(f: anytype, args: anytype) !void {
+    // The Switch has no command line to have asked from.
+    if (@import("os.zig").is_switch) return;
     var threaded: std.Io.Threaded = .init(std.heap.c_allocator, .{});
     defer threaded.deinit();
     var buf: [4096]u8 = undefined;

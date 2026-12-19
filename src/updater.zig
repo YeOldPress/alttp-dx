@@ -24,6 +24,7 @@ const builtin = @import("builtin");
 const build_info = @import("build_info");
 const c = @import("sdl.zig").c;
 const fileio = @import("fileio.zig");
+const os = @import("os.zig");
 const zip = @import("zip.zig");
 
 /// The release tag this was built as, "nightly", or "dev".
@@ -418,6 +419,7 @@ const Http = struct {
 /// Asks GitHub about `channel` in the background, unless something's
 /// already under way.
 pub fn check(channel: Channel) void {
+    if (!os.has_network) return;
     if (!supported() or busy(phase())) return;
     g_phase.store(.checking, .release);
     const t = std.Thread.spawn(.{}, checkThread, .{channel}) catch {
@@ -501,6 +503,7 @@ fn ahead(http: *Http, arena: std.mem.Allocator, theirs: []const u8) Failure!bool
 
 /// Downloads and installs what's on offer, in the background.
 pub fn install() void {
+    if (!os.has_network) return;
     if (phase() != .available and phase() != .failed) return;
     g_cancel.store(false, .release);
     g_done.store(0, .monotonic);
@@ -796,6 +799,7 @@ fn removeTreeCallback(userdata: ?*anyopaque, dirname: [*c]const u8, fname: [*c]c
 /// too. It needs no install to replace, so the updater can be tried from
 /// any build that's been given a version.
 pub fn checkFromCommandLine(channel: Channel, download_to: ?[:0]const u8) bool {
+    if (!os.has_network) return false;
     var arena_state = std.heap.ArenaAllocator.init(std.heap.c_allocator);
     defer arena_state.deinit();
     var http: Http = undefined;
@@ -823,6 +827,7 @@ pub fn checkFromCommandLine(channel: Channel, download_to: ?[:0]const u8) bool {
 /// For `zelda3 --update <releases|nightly>`: what the Update button does,
 /// without the button, and without starting the new version after.
 pub fn updateFromCommandLine(channel: Channel) bool {
+    if (!os.has_network) return false;
     // The Windows install is named from the game's folder, which the game
     // otherwise only moves into once it's starting properly.
     if (builtin.os.tag == .windows) {

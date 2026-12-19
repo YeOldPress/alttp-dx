@@ -61,14 +61,6 @@ fn bg1Underneath(i: usize) bool {
 /// The PPU's number for the backdrop, the color behind every layer.
 const kBackdropLayer = 5;
 
-/// Whether the main screen's only the backdrop at a pixel: whatever the
-/// subscreen adds onto it is all there is to see there. Some rooms (a cave
-/// in Death Mountain, with its pools) are drawn that way, all on the
-/// subscreen, nothing on the main one but the sprites.
-fn onlyBackdropOver(i: usize) bool {
-    return g_layers[i] & 0xf == kBackdropLayer;
-}
-
 /// The light added to each pixel, per channel, 256 being all of the pixel
 /// as drawn.
 var g_light: [kMaxHeight * kMaxWidth][3]u16 = undefined;
@@ -509,7 +501,13 @@ pub fn endFrame(ppu: *Ppu, pixels: [*]u8, pitch: usize, height: usize) void {
     for (0..height) |y| {
         const mask = g_mask[y * kMaxWidth ..][0..width];
         const row: [*]align(1) u32 = @ptrCast(pixels + y * pitch);
-        for (mask, 0..) |m, x| row[x] = (row[x] & 0xffffff) | @as(u32, m) << 24;
+        const V = @Vector(8, u32);
+        var x: usize = 0;
+        while (x + 8 <= width) : (x += 8) {
+            const m: @Vector(8, u8) = mask[x..][0..8].*;
+            row[x..][0..8].* = (@as(V, row[x..][0..8].*) & @as(V, @splat(0xffffff))) | @as(V, m) << @as(@Vector(8, u5), @splat(24));
+        }
+        while (x < width) : (x += 1) row[x] = (row[x] & 0xffffff) | @as(u32, mask[x]) << 24;
     }
     const k = @min(n, kMaxGpuLights);
     g_gpu_frame = .{
@@ -969,12 +967,18 @@ pub fn takeGpuFrame(pixels: [*]u8, pitch: usize) ?*const GpuFrame {
     if (!g_gpu_pending) return null;
     g_gpu_pending = false;
     const f = &g_gpu_frame;
-    if (f.water) noteWaterColors(pixels, pitch, f);
+    if (f.water) {
+        noteWaterTiles(f);
+        noteWaterColors(pixels, pitch, f);
+    }
     // Tiles the game counts as water that are drawn as something else
     // entirely, like the pink clouds the Dark World's Death Mountain
     // floats over: nothing to redraw.
     if (f.water and g_nwater_colors == 0) f.water = false;
-    if (f.water and f.indoors) markOutsideWater(pixels, pitch, f);
+    if (f.water and f.indoors) {
+        markOutsideWater(pixels, pitch, f);
+        noteWaterTiles(f);
+    }
     if (f.lava or f.lava_hd) findLavaHeat(pixels, pitch, f);
     g_nbeam_spots = 0;
     g_beam_seen = 0;
@@ -984,34 +988,76 @@ pub fn takeGpuFrame(pixels: [*]u8, pitch: usize) ?*const GpuFrame {
     const ow_x0 = (f.cam_x - f.left) >> 3;
     const ow_y0 = f.cam_y >> 3;
     if (outdoor_solid) outdoorSolidTiles(ow_x0, ow_y0);
+    g_water_key = @splat(kNoWater);
     for (0..f.height) |y| {
-        const row: [*]align(1) u32 = @ptrCast(pixels + y * pitch);
+        const row = @as([*]align(1) u32, @ptrCast(pixels + y * pitch))[0..f.width];
         const out = g_gpu_mask[y * f.width ..][0..f.width];
+        const layers = g_layers[y * kMaxWidth ..][0..f.width];
         const ty: usize = @intCast(@mod(@as(i32, @intCast(y)) + f.cam_y, 512) >> 3);
         const attrs = vars.dung_bg2_attr_table[ty * 64 ..][0..64];
         const ow_r: usize = if (outdoor_solid) @intCast(((@as(i32, @intCast(y)) + f.cam_y) >> 3) - ow_y0) else 0;
-        for (out, 0..) |*o, x| {
-            const m = row[x] >> 24;
-            row[x] &= 0xffffff;
-            const tx: usize = @intCast(@mod(@as(i32, @intCast(x)) - f.left + f.cam_x, 512) >> 3);
+        // A tile's width at a time: most of what there is to know about a
+        // pixel is its tile's.
+        var x0: usize = 0;
+        while (x0 < f.width) {
+            const wx = @as(i32, @intCast(x0)) - f.left + f.cam_x;
+            const x1 = @min(x0 + 8 - @as(usize, @intCast(wx & 7)), f.width);
+            defer x0 = x1;
             const solid: u32 = if (f.indoors)
-                solidness(attrs[tx])
+                solidness(attrs[@intCast(@mod(wx, 512) >> 3)])
             else if (outdoor_solid)
-                g_ow_solid[ow_r][@intCast(((@as(i32, @intCast(x)) - f.left + f.cam_x) >> 3) - ow_x0)]
+                g_ow_solid[ow_r][@intCast((wx >> 3) - ow_x0)]
             else
                 0;
-            var water: u32 = if (f.water) waterAt(f, x, y, row[x], m != 0) else 0;
-            if (f.lava_hd and water == 0 and m != 0 and layerAt(y * kMaxWidth + x) != 4 and
-                looksLikeLava(row[x]) and lavaAt(f, x, y)) water = kLavaMark;
+            const hot = f.lava and lavaHeatNear(f, x0, y);
+            const lava = f.lava_hd and lavaAt(f, x0, y);
             // Alpha: 255 less the heat over lava (in steps of 4), its
             // lowest bit clear for a sprite's pixel (reflections, bloom),
             // the next for light from a window.
-            const i = y * kMaxWidth + x;
-            const cool: u32 = if (f.lava) 255 - (lavaHeatAt(f, x, y) & 0xfc) else 255;
-            const sprite: u32 = @intFromBool(layerAt(i) == 4);
-            const beam = f.beams and m != 0 and layerAt(i) <= 1 and bg1Underneath(i);
-            if (beam) noteBeam(f, x, y);
-            o.* = (cool - sprite - 2 * @as(u32, @intFromBool(beam))) << 24 | m << 16 | solid << 8 | water;
+            if (!f.water and !hot and !lava and !f.beams) {
+                if (x1 - x0 == 8) {
+                    const V = @Vector(8, u32);
+                    const px: V = row[x0..][0..8].*;
+                    const l: @Vector(8, u8) = layers[x0..][0..8].*;
+                    const sprite = l & @as(@Vector(8, u8), @splat(0xf)) == @as(@Vector(8, u8), @splat(4));
+                    const alpha = @select(u32, sprite, @as(V, @splat(254 << 24)), @as(V, @splat(255 << 24)));
+                    out[x0..][0..8].* = alpha | (px >> @as(@Vector(8, u5), @splat(24))) << @as(@Vector(8, u5), @splat(16)) | @as(V, @splat(solid << 8));
+                    row[x0..][0..8].* = px & @as(V, @splat(0xffffff));
+                    continue;
+                }
+                for (out[x0..x1], row[x0..x1], layers[x0..x1]) |*o, *px, l| {
+                    const sprite: u32 = @intFromBool(l & 0xf == 4);
+                    o.* = (255 - sprite) << 24 | (px.* >> 24) << 16 | solid << 8;
+                    px.* &= 0xffffff;
+                }
+                continue;
+            }
+            // Whether BG1's underneath is the one thing about its water
+            // that isn't the same all over a tile.
+            const tiles: [2]WaterTile = if (f.water) waterTiles(f, x0, y).* else undefined;
+            if (!hot and !lava and !f.beams) {
+                const ids = [2]u64{ tiles[0].id(), tiles[1].id() };
+                for (out[x0..x1], row[x0..x1], layers[x0..x1]) |*o, *px, l| {
+                    const under = @intFromBool(l >> 4 == 0);
+                    const sprite: u32 = @intFromBool(l & 0xf == 4);
+                    const water = waterKnown(f, tiles[under], ids[under], l, px.*);
+                    o.* = (255 - sprite) << 24 | (px.* >> 24) << 16 | solid << 8 | water;
+                    px.* &= 0xffffff;
+                }
+                continue;
+            }
+            for (x0..x1) |x| {
+                const m = row[x] >> 24;
+                row[x] &= 0xffffff;
+                const i = y * kMaxWidth + x;
+                var water: u32 = if (f.water) waterAt(f, tiles[@intFromBool(bg1Underneath(i))], g_layers[i], row[x], m != 0) else 0;
+                if (lava and water == 0 and m != 0 and layerAt(i) != 4 and looksLikeLava(row[x])) water = kLavaMark;
+                const cool: u32 = if (hot) 255 - (lavaHeatAt(f, x, y) & 0xfc) else 255;
+                const sprite: u32 = @intFromBool(layerAt(i) == 4);
+                const beam = f.beams and m != 0 and layerAt(i) <= 1 and bg1Underneath(i);
+                if (beam) noteBeam(f, x, y);
+                out[x] = (cool - sprite - 2 * @as(u32, @intFromBool(beam))) << 24 | m << 16 | solid << 8 | water;
+            }
         }
     }
     f.nmirrors = if (f.water) findMirrors(f, f.mirrors[0..]) else 0;
@@ -1356,7 +1402,7 @@ fn mirrorAt(f: *const GpuFrame, x: i32, y: i32, out: [][4]f32) usize {
     var wy = base - 4;
     while (wy <= base + 6) : (wy += 2) {
         if (wy < 0 or wy >= f.height) continue;
-        const t = waterTile(f, cx, @intCast(wy));
+        const t = waterTile(f, cx, @intCast(wy), bg1Underneath(@as(usize, @intCast(wy)) * kMaxWidth + cx));
         if (t.depth != 0) wet = true;
     }
     if (!wet) return 0;
@@ -1603,6 +1649,21 @@ fn lavaTileNear(f: *const GpuFrame, x: usize, y: usize) bool {
     return false;
 }
 
+/// Whether the air's hot at all on or next to the tile pixel (x, y) of the
+/// frame is on: nowhere else does lavaHeatAt come to anything.
+fn lavaHeatNear(f: *const GpuFrame, x: usize, y: usize) bool {
+    const tx = @divFloor(@as(i32, @intCast(x)) + f.cam_x - f.left, 8) - g_lava_x0;
+    const ty = @divFloor(@as(i32, @intCast(y)) + f.cam_y, 8) - g_lava_y0;
+    const c0: usize = @intCast(std.math.clamp(tx - 1, 0, kWaterCols - 1));
+    const c1: usize = @intCast(std.math.clamp(tx + 1, 0, kWaterCols - 1));
+    const r0: usize = @intCast(std.math.clamp(ty - 1, 0, kWaterRows - 1));
+    const r1: usize = @intCast(std.math.clamp(ty + 1, 0, kWaterRows - 1));
+    for (g_lava_heat[r0 .. r1 + 1]) |*r| {
+        for (r[c0 .. c1 + 1]) |h| if (h != 0) return true;
+    }
+    return false;
+}
+
 /// How hot the air is at pixel (x, y) of the frame, 0 to 255, read smoothly
 /// between the tiles' middles so the shimmer has no edges.
 fn lavaHeatAt(f: *const GpuFrame, x: usize, y: usize) u32 {
@@ -1790,14 +1851,51 @@ pub fn fallsBeside(row: []const u8, col: usize) bool {
     return left and right;
 }
 
+const WaterTile = struct {
+    depth: u8,
+    near: u8,
+    outside: bool = false,
+    face: bool = false,
+    upper: bool = false,
+    left: bool = false,
+
+    /// A number for each way a tile can be, in 8 bits.
+    fn id(t: WaterTile) u64 {
+        return @as(u64, t.depth) | @as(u64, t.near) << 2 | @as(u64, @intFromBool(t.outside)) << 4 |
+            @as(u64, @intFromBool(t.face)) << 5 | @as(u64, @intFromBool(t.upper)) << 6 | @as(u64, @intFromBool(t.left)) << 7;
+    }
+};
+
 /// The water tile under pixel (x, y) of the frame, and the deepest around
 /// it.
-fn waterTile(f: *const GpuFrame, x: usize, y: usize) struct { depth: u8, near: u8, outside: bool = false, face: bool = false, upper: bool = false, left: bool = false } {
+/// `bg1` is whether BG1's underneath there (bg1Underneath).
+fn waterTile(f: *const GpuFrame, x: usize, y: usize, bg1: bool) WaterTile {
     const tx = ((@as(i32, @intCast(x)) - f.left + f.cam_x) >> 3) - g_water_x0;
     const ty = ((@as(i32, @intCast(y)) + f.cam_y) >> 3) - g_water_y0;
     if (tx < 0 or ty < 0 or tx >= kWaterCols or ty >= kWaterRows) return .{ .depth = 0, .near = 0 };
-    const c: usize = @intCast(tx);
-    const r: usize = @intCast(ty);
+    return waterTileAt(f, @intCast(ty), @intCast(tx), bg1);
+}
+
+/// What waterTileAt says of every tile on the screen, without BG1
+/// underneath and with it, worked out once for all the rows of pixels.
+var g_water_tiles: [kWaterRows][kWaterCols][2]WaterTile = undefined;
+
+fn noteWaterTiles(f: *const GpuFrame) void {
+    for (&g_water_tiles, 0..) |*row, r| for (row, 0..) |*t, c| {
+        t.* = .{ waterTileAt(f, r, c, false), waterTileAt(f, r, c, true) };
+    };
+}
+
+/// The tile under pixel (x, y) of the frame, from noteWaterTiles.
+fn waterTiles(f: *const GpuFrame, x: usize, y: usize) *const [2]WaterTile {
+    const none = [2]WaterTile{ .{ .depth = 0, .near = 0 }, .{ .depth = 0, .near = 0 } };
+    const tx = ((@as(i32, @intCast(x)) - f.left + f.cam_x) >> 3) - g_water_x0;
+    const ty = ((@as(i32, @intCast(y)) + f.cam_y) >> 3) - g_water_y0;
+    if (tx < 0 or ty < 0 or tx >= kWaterCols or ty >= kWaterRows) return &none;
+    return &g_water_tiles[@intCast(ty)][@intCast(tx)];
+}
+
+fn waterTileAt(f: *const GpuFrame, r: usize, c: usize, bg1: bool) WaterTile {
     // Past the area's edges, any water's as good as deep and near. Past a
     // room's, a tile's water if it's mostly in the water's colors: its
     // walls and floors share some of them.
@@ -1810,19 +1908,22 @@ fn waterTile(f: *const GpuFrame, x: usize, y: usize) struct { depth: u8, near: u
     // blended in: elsewhere what the lower layer's tiles say (on the way
     // into a room the upper's can still be the last room's).
     const upper = g_water_upper[r][c];
-    if (f.indoors and (upper or g_water_face[r][c]) and !bg1Underneath(y * kMaxWidth + x)) {
+    if (f.indoors and (upper or g_water_face[r][c]) and !bg1) {
         const lower = g_water_lower[r][c];
         return .{ .depth = lower, .near = @max(lower, g_water_near[r][c]) };
     }
     return .{ .depth = g_water[r][c], .near = g_water_near[r][c], .face = g_water_face[r][c], .upper = upper, .left = g_water_left[r][c] };
 }
 
-/// Whether the pixel at (x, y) is a background's: a sprite over the water
+/// Whether a pixel of these layers (g_layers) is a background's: a sprite over the water
 /// (Link swimming, a Zora) is left alone.
-fn backgroundAt(f: *const GpuFrame, x: usize, y: usize) bool {
-    _ = f;
-    const i = y * kMaxWidth + x;
-    return layerAt(i) <= 1 or (onlyBackdropOver(i) and g_layers[i] >> 4 <= 1);
+fn isBackground(layers: u8) bool {
+    const main = layers & 0xf;
+    // Where the main screen's only the backdrop, whatever the
+    // subscreen adds onto it is all there is to see there. Some rooms (a cave
+    // in Death Mountain, with its pools) are drawn that way, all on the
+    // subscreen, nothing on the main one but the sprites.
+    return main <= 1 or (main == kBackdropLayer and layers >> 4 <= 1);
 }
 
 /// Whether a color is cool enough to be water's: bluer than it is red, by a
@@ -1875,21 +1976,31 @@ fn noteWaterColors(pixels: [*]u8, pitch: usize, f: *const GpuFrame) void {
     var filled: [32]u32 = undefined;
     var n: usize = 0;
     var total: u32 = 0;
+    // The last pixel's color, which is usually the next one's too.
+    var last: usize = 0;
     var y: usize = 0;
     // Every other row and column is plenty to see what they're made of.
     while (y < f.height) : (y += 2) {
         const row: [*]align(1) const u32 = @ptrCast(pixels + y * pitch);
         var x: usize = 0;
+        var tiles: [2]WaterTile = undefined;
+        var tiles_end: usize = 0;
         while (x < f.width) : (x += 2) {
-            const over = g_overlay_water and !g_water_by_tiles and bg1Underneath(y * kMaxWidth + x) and !waterTile(f, x, y).face;
-            const t = waterTile(f, x, y);
-            if (row[x] >> 24 == 0 or !backgroundAt(f, x, y)) continue;
+            if (x >= tiles_end) {
+                tiles = waterTiles(f, x, y).*;
+                tiles_end = x + 8 - @as(usize, @intCast((@as(i32, @intCast(x)) - f.left + f.cam_x) & 7));
+            }
+            const at = y * kMaxWidth + x;
+            const bg1 = bg1Underneath(at);
+            const t = tiles[@intFromBool(bg1)];
+            const over = g_overlay_water and !g_water_by_tiles and bg1 and !t.face;
+            if (row[x] >> 24 == 0 or !isBackground(g_layers[at])) continue;
             // Mid-scroll, with nothing to go on: plain blue is water.
             const learn = g_ow_scrolling and g_nwater_colors == 0 and looksLikeWater(row[x] & 0xffffff);
             if (!learn and (t.outside or (t.depth == 0 and !over))) continue;
             const px = row[x] & 0xffffff;
             total += 1;
-            const k = for (colors[0..n], 0..) |col, i| {
+            const k = if (last < n and colors[last] == px) last else for (colors[0..n], 0..) |col, i| {
                 if (col == px) break i;
             } else blk: {
                 if (n == colors.len) break :blk null;
@@ -1900,6 +2011,7 @@ fn noteWaterColors(pixels: [*]u8, pitch: usize, f: *const GpuFrame) void {
                 break :blk n - 1;
             };
             if (k) |i| {
+                last = i;
                 counts[i] += 1;
                 // The same color a pixel below and beside it: a stretch of
                 // it, not a line.
@@ -1986,23 +2098,43 @@ fn colorNear(a: u32, b: u32, tolerance: u32) bool {
     return true;
 }
 
-/// The mask's blue for pixel (x, y), drawn `px`: how deep the water is
+/// What waterAt has said so far this frame. It goes by the pixel's color, its
+/// layers and its tile, and there are only so many of each that meet;
+/// takeGpuFrame forgets them all for the next frame.
+var g_water_key: [1024]u64 = @splat(kNoWater);
+var g_water_is: [1024]u8 = undefined;
+const kNoWater: u64 = std.math.maxInt(u64);
+
+/// waterAt for a pixel with its mask still in its top byte, on a tile whose
+/// id is `id`.
+inline fn waterKnown(f: *const GpuFrame, t: WaterTile, id: u64, layers: u8, px: u32) u32 {
+    const key = @as(u64, px & 0xffffff) | @as(u64, @intFromBool(px >> 24 != 0)) << 24 | id << 25 | @as(u64, layers) << 33;
+    const k: usize = @intCast((key *% 0x9e3779b97f4a7c15) >> 54);
+    if (g_water_key[k] != key) {
+        g_water_key[k] = key;
+        g_water_is[k] = @intCast(waterAt(f, t, layers, px & 0xffffff, px >> 24 != 0));
+    }
+    return g_water_is[k];
+}
+
+/// The mask's blue for a pixel of `layers` (g_layers), on `tile` and drawn `px`: how deep the water is
 /// there, 0 for none, odd where it's in the water's own colors and even
 /// where it's some speck on it, which light_apply.frag leaves out of the
 /// water's blended color. In a water tile it's all water; in a tile next
 /// to one, the pixels in the water's colors are. Something over the water,
 /// a sprite or the HUD, is 2: not water itself, but not the shore either.
-fn waterAt(f: *const GpuFrame, x: usize, y: usize, px: u32, scene: bool) u32 {
-    var t = waterTile(f, x, y);
+fn waterAt(f: *const GpuFrame, tile: WaterTile, layers: u8, px: u32, scene: bool) u32 {
+    var t = tile;
+    const bg1 = layers >> 4 == 0;
     // Indoors, BG1 blended in underneath is water lying over the floor,
     // wherever the tiles say (Swamp Palace's canals) or not (the water the
     // dam lets through, below its gate): all but steps going into it.
     const overlay = if (t.left) g_left_overlay else g_overlay_water;
-    if (overlay and !t.outside and !t.face and bg1Underneath(y * kMaxWidth + x) and isWaterColor(px)) t.depth = @max(t.depth, 2);
+    if (overlay and !t.outside and !t.face and bg1 and isWaterColor(px)) t.depth = @max(t.depth, 2);
     if (!scene) return if (t.depth != 0) 2 else 0;
     // A sprite drawn with the water's own color behind it (a lily pad) is
     // water there; the rest of it, and every other sprite, is left be.
-    if (!backgroundAt(f, x, y)) return if (t.depth == 0) 0 else if (isWaterColorExactly(px)) t.depth * 100 + 1 else 2;
+    if (!isBackground(layers)) return if (t.depth == 0) 0 else if (isWaterColorExactly(px)) t.depth * 100 + 1 else 2;
     // Past the area's edges there's nothing to go on but the picture: what's
     // plainly blue is water. Beside it, so is a darker blue, the water's
     // shading along a shore, except on a waterfall's face.
@@ -2025,7 +2157,7 @@ fn waterAt(f: *const GpuFrame, x: usize, y: usize, px: u32, scene: bool) u32 {
     // is 200: what's under it shows through it. Water drawn in its own
     // tiles is redrawn whole.
     // Over nothing but the backdrop, there's nothing under it to show.
-    const see_through = f.indoors and bg1Underneath(y * kMaxWidth + x) and !onlyBackdropOver(y * kMaxWidth + x);
+    const see_through = f.indoors and bg1 and !(layers & 0xf == kBackdropLayer);
     const v: u32 = if (depth != 0 and see_through) 200 else switch (depth) {
         2 => 254,
         1 => 140,
@@ -2898,9 +3030,11 @@ const kSconces = [_]Sconce{
 /// not counting. Gives the top left tile of each.
 pub fn findBlock(map: [*]align(1) const u16, tiles: []align(1) const u16, w: usize, h: usize, by_rows: bool, ignore: u16, out: []u16) usize {
     const keep = ~ignore;
+    const first = tiles[0] & keep;
     var n: usize = 0;
     for (0..64 - h + 1) |y| {
         x: for (0..64 - w + 1) |x| {
+            if (map[y * 64 + x] & keep != first) continue;
             for (0..h) |dy| for (0..w) |dx| {
                 const want = tiles[if (by_rows) dy * w + dx else dx * h + dy];
                 if (map[(y + dy) * 64 + x + dx] & keep != want & keep) continue :x;

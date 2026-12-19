@@ -94,7 +94,7 @@ extern fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*FILE;
 extern fn fclose(f: *FILE) c_int;
 extern fn fread(ptr: *anyopaque, size: usize, n: usize, f: *FILE) usize;
 extern fn fwrite(ptr: *const anyopaque, size: usize, n: usize, f: *FILE) usize;
-extern fn rename(old: [*:0]const u8, new: [*:0]const u8) c_int;
+const rename = @import("fileio.zig").rename;
 extern fn sprintf(buf: [*]u8, fmt: [*:0]const u8, ...) c_int;
 extern fn printf(fmt: [*:0]const u8, ...) c_int;
 extern fn Die(err: [*:0]const u8) noreturn;

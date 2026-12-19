@@ -415,6 +415,36 @@ inline fn doPixel4bppHflip(comptime i: u5, bits: u32, z: PpuZbufType, dstz: [*]P
         dstz[i] = z +% @as(PpuZbufType, @truncate(pixel));
 }
 
+/// A bitplane's byte spread over a tile's eight pixels, 1 in each one it's
+/// set for, the leftmost pixel first: as drawn, and flipped.
+const kSpread = blk: {
+    @setEvalBranchQuota(10000);
+    var t: [2][256]@Vector(8, u8) = undefined;
+    for (0..256) |byte| {
+        var plain: [8]u8 = undefined;
+        for (0..8) |i| plain[i] = (byte >> (7 - i)) & 1;
+        var flipped: [8]u8 = undefined;
+        for (0..8) |i| flipped[i] = (byte >> i) & 1;
+        t[0][byte] = plain;
+        t[1][byte] = flipped;
+    }
+    break :blk t;
+};
+
+/// A whole tile's eight pixels at once: each that isn't clear goes in where
+/// `z` is over what's there, as doPixel4bpp and the rest do one at a time.
+inline fn doTile(comptime planes: usize, flip: bool, bits: u32, z: PpuZbufType, dstz: [*]PpuZbufType) void {
+    const t = &kSpread[@intFromBool(flip)];
+    var pixels: @Vector(8, u8) = t[bits & 0xff];
+    inline for (1..planes) |p|
+        pixels |= t[(bits >> (8 * p)) & 0xff] << @as(@Vector(8, u3), @splat(p));
+    const wide: @Vector(8, PpuZbufType) = pixels;
+    const zs: @Vector(8, PpuZbufType) = @splat(z);
+    const old: @Vector(8, PpuZbufType) = dstz[0..8].*;
+    const there = @select(PpuZbufType, zs > old, zs +% wide, old);
+    dstz[0..8].* = @select(PpuZbufType, wide != @as(@Vector(8, PpuZbufType), @splat(0)), there, old);
+}
+
 inline fn doPixel2bpp(comptime i: u5, bits: u32, z: PpuZbufType, dstz: [*]PpuZbufType) void {
     const pixel = ((bits >> i) & 1) | ((bits >> (7 + i)) & 2);
     if (pixel != 0 and z > dstz[i])
@@ -611,11 +641,7 @@ fn PpuDrawBackground_4bpp(ppu: *Ppu, y_in: u32, sub: u1, layer: u32, zhi: PpuZbu
             const bits = read4bppBits(ppu, ta, tile & 0x3ff);
             if (bits != 0) {
                 z +%= @truncate((tile & 0x1c00) >> kPaletteShift);
-                if (tile & 0x4000 != 0) {
-                    inline for (0..8) |i| doPixel4bpp(i, bits, z, dstz);
-                } else {
-                    inline for (0..8) |i| doPixel4bppHflip(i, bits, z, dstz);
-                }
+                doTile(4, tile & 0x4000 != 0, bits, z, dstz);
             }
             dstz += 8;
             w -= 8;
@@ -718,11 +744,7 @@ fn PpuDrawBackground_2bpp(ppu: *Ppu, y_in: u32, sub: u1, layer: u32, zhi: PpuZbu
             const bits = read2bppBits(ppu, ta, tile & 0x3ff);
             if (bits != 0) {
                 z +%= @truncate((tile & 0x1c00) >> kPaletteShift);
-                if (tile & 0x4000 != 0) {
-                    inline for (0..8) |i| doPixel2bpp(i, bits, z, dstz);
-                } else {
-                    inline for (0..8) |i| doPixel2bppHflip(i, bits, z, dstz);
-                }
+                doTile(2, tile & 0x4000 != 0, bits, z, dstz);
             }
             dstz += 8;
             w -= 8;
@@ -1275,6 +1297,67 @@ const kCwBitsMod = [8]u8{
     0xff, 0x00, 0xff, 0x00,
 };
 
+const MathHow = struct { layers: u8, sub: bool, subtract: bool, half: bool, clip: u16, fixed: u16 };
+
+/// Eight pixels of a line with color math, at full brightness: what the
+/// loop in PpuDrawWholeLine makes of each, all at once.
+inline fn mathTile(how: MathHow, cgram: *const [0x100]u16, main: *const [8]PpuZbufType, sub: *const [8]PpuZbufType) [8]u32 {
+    const V = @Vector(8, u16);
+    const all = struct {
+        inline fn f(v: u16) V {
+            return @splat(v);
+        }
+    }.f;
+    var c0: [8]u16 = undefined;
+    for (&c0, main) |*c, v| c.* = cgram[v & 0xff];
+    const m: V = main.*;
+    const color: V = c0;
+    const on = (all(how.layers) >> @as(@Vector(8, u4), @truncate(m >> all(8)))) & all(1) != all(0);
+    var other = all(how.fixed);
+    var half = if (how.half) on else on & @as(@Vector(8, bool), @splat(false));
+    if (how.sub) {
+        var c1: [8]u16 = undefined;
+        for (&c1, sub) |*c, v| c.* = cgram[v & 0xff];
+        const there = @as(V, sub.*) & all(0xff) != all(0);
+        other = @select(u16, there, @as(V, c1), other);
+        // Not halved over the subscreen's backdrop.
+        half = half & there;
+    }
+    var out: [3]V = undefined;
+    inline for (&out, .{ 0, 5, 10 }) |*to, shift| {
+        const a = (color >> all(shift)) & all(how.clip);
+        const b = @select(u16, on, (other >> all(shift)) & all(0x1f), all(0));
+        const sum = if (how.subtract) a -| b else a + b;
+        const v = @select(u16, half, sum >> all(1), @min(sum, all(31)));
+        to.* = v << all(3) | v >> all(2);
+    }
+    return @as(@Vector(8, u32), out[0]) << @as(@Vector(8, u5), @splat(16)) | @as(@Vector(8, u32), out[1] << all(8) | out[2]);
+}
+
+/// The palette as it's shown, the brightness in it, worked out again only
+/// when either's changed since the last line.
+const ShownPalette = struct {
+    cgram: [0x100]u16 = @splat(0),
+    brightness: [32]u8 = @splat(0),
+    rgb: [0x100]u32 = @splat(0),
+
+    fn of(self: *ShownPalette, ppu: *const Ppu) *const [0x100]u32 {
+        if (!std.mem.eql(u16, &self.cgram, &ppu.cgram) or !std.mem.eql(u8, &self.brightness, ppu.brightnessMult[0..32])) {
+            self.cgram = ppu.cgram;
+            self.brightness = ppu.brightnessMult[0..32].*;
+            for (&self.rgb, self.cgram) |*to, color| {
+                to.* = @as(u32, self.brightness[color & 0x1f]) << 16 |
+                    @as(u32, self.brightness[(color >> 5) & 0x1f]) << 8 |
+                    self.brightness[(color >> 10) & 0x1f];
+            }
+        }
+        return &self.rgb;
+    }
+};
+var g_shown: ShownPalette = .{};
+/// What a color window clips to: black, whatever the pixel.
+const kClipped: [0x100]u32 = @splat(0);
+
 fn PpuDrawWholeLine(ppu: *Ppu, y: u32) void {
     const row: usize = y - 1;
     // The mask starts each frame clear (the light pass sees to that), so a
@@ -1328,9 +1411,25 @@ fn PpuDrawWholeLine(ppu: *Ppu, y: u32) void {
     if (g_light_mask) |m| if (m.layers) |layers| {
         const lr = layers + row * m.pitch;
         const x0: usize = ppu.extraLeftRight - ppu.extraLeftCur;
-        for (bufIndex(cwin.edges[0])..bufIndex(cwin.edges[cwin.nr]), x0..) |i, x| {
-            const sub: u16 = if (rendered_subscreen) (ppu.bgBuffers[1].data[i] >> 8) & 0xf else 0xf;
-            lr[x] = @truncate(((ppu.bgBuffers[0].data[i] >> 8) & 0xf) | sub << 4);
+        const first = bufIndex(cwin.edges[0]);
+        const n = bufIndex(cwin.edges[cwin.nr]) - first;
+        const main = ppu.bgBuffers[0].data[first..][0..n];
+        const to = lr[x0..][0..n];
+        const sub = ppu.bgBuffers[1].data[first..][0..n];
+        // The compiler won't do these several at a time unasked.
+        const V = @Vector(16, u16);
+        const ones: V = @splat(0xf);
+        const eight: @Vector(16, u4) = @splat(8);
+        const four: @Vector(16, u4) = @splat(4);
+        var k: usize = 0;
+        while (k + 16 <= n) : (k += 16) {
+            const m0 = (@as(V, main[k..][0..16].*) >> eight) & ones;
+            const m1 = if (rendered_subscreen) (@as(V, sub[k..][0..16].*) >> four) & (ones << four) else ones << four;
+            to[k..][0..16].* = @as(@Vector(16, u8), @truncate(m0 | m1));
+        }
+        while (k < n) : (k += 1) {
+            const m1: u16 = if (rendered_subscreen) (sub[k] >> 4) & 0xf0 else 0xf0;
+            to[k] = @truncate(((main[k] >> 8) & 0xf) | m1);
         }
     };
 
@@ -1339,26 +1438,32 @@ fn PpuDrawWholeLine(ppu: *Ppu, y: u32) void {
     if (g_light_row) |lit_row| if (!g_light_mask.?.dark) {
         const first = bufIndex(cwin.edges[0]);
         const x0: usize = ppu.extraLeftRight - ppu.extraLeftCur;
-        for (first..bufIndex(cwin.edges[cwin.nr]), x0..) |i, x| {
-            lit_row[x] = @intFromBool((ppu.bgBuffers[0].data[i] >> 8) & 0xf != 2);
+        const n = bufIndex(cwin.edges[cwin.nr]) - first;
+        const to = lit_row[x0..][0..n];
+        const main = ppu.bgBuffers[0].data[first..][0..n];
+        const V = @Vector(16, u16);
+        var k: usize = 0;
+        while (k + 16 <= n) : (k += 16) {
+            const on = @as(V, main[k..][0..16].*) & @as(V, @splat(0xf00)) != @as(V, @splat(0x200));
+            to[k..][0..16].* = @as(@Vector(16, u8), @intFromBool(on));
         }
+        while (k < n) : (k += 1) to[k] = @intFromBool(main[k] & 0xf00 != 0x200);
     };
 
+    const palette = g_shown.of(ppu);
     var windex: u32 = 0;
     while (true) {
         const left: usize = bufIndex(cwin.edges[windex]);
         const right: usize = bufIndex(cwin.edges[windex + 1]);
         // If clip is set, then zero out the rgb values from the main screen.
         const clip_color_mask: u32 = if (cw_clip_math & 1 != 0) 0x1f else 0;
+        const shown = if (cw_clip_math & 1 != 0) palette else &kClipped;
         const math_enabled_cur: u32 = if (cw_clip_math & 0x100 != 0) math_enabled else 0;
         const fixed_color: u32 = ppu.fixedColorR | @as(u32, ppu.fixedColorG) << 5 | @as(u32, ppu.fixedColorB) << 10;
         if (math_enabled_cur == 0 or (fixed_color == 0 and !ppu.halfColor and !rendered_subscreen)) {
             // Math is disabled (or has no effect), so can avoid the per-pixel maths check
-            for (left..right) |i| {
-                const color: u32 = ppu.cgram[ppu.bgBuffers[0].data[i] & 0xff];
-                writePixel32(dst, @as(u32, ppu.brightnessMult[color & clip_color_mask]) << 16 |
-                    @as(u32, ppu.brightnessMult[(color >> 5) & clip_color_mask]) << 8 |
-                    ppu.brightnessMult[(color >> 10) & clip_color_mask]);
+            for (ppu.bgBuffers[0].data[left..right]) |v| {
+                writePixel32(dst, shown[v & 0xff]);
                 dst += 4;
             }
         } else if (relight) {
@@ -1367,14 +1472,11 @@ fn PpuDrawWholeLine(ppu: *Ppu, y: u32) void {
             var x: usize = (@intFromPtr(dst) - @intFromPtr(dst_org)) / 4;
             for (left..right) |i| {
                 const v = ppu.bgBuffers[0].data[i];
-                const color: u32 = ppu.cgram[v & 0xff];
                 const main_layer: u5 = @truncate((v >> 8) & 0xf);
                 // 1 for the darkness's, 2 for the rest of the scene, 0 for
                 // the HUD on BG3: see g_light_mask.
                 lit_row[x] = if (math_enabled_cur & (@as(u32, 1) << main_layer) != 0) 1 else if (main_layer != 2) 2 else 0;
-                writePixel32(dst, @as(u32, ppu.brightnessMult[color & clip_color_mask]) << 16 |
-                    @as(u32, ppu.brightnessMult[(color >> 5) & clip_color_mask]) << 8 |
-                    ppu.brightnessMult[(color >> 10) & clip_color_mask]);
+                writePixel32(dst, shown[v & 0xff]);
                 dst += 4;
                 x += 1;
             }
@@ -1383,39 +1485,59 @@ fn PpuDrawWholeLine(ppu: *Ppu, y: u32) void {
             // Store this in locals
             const flags = math_enabled_cur | @as(u32, @intFromBool(ppu.addSubscreen)) << 8 |
                 @as(u32, @intFromBool(ppu.subtractColor)) << 9;
+            // Eight pixels at a time, at full brightness (nearly always).
+            var done = left;
+            if (ppu.brightness == 15) {
+                const how = MathHow{
+                    .layers = @truncate(math_enabled_cur),
+                    .sub = ppu.addSubscreen,
+                    .subtract = ppu.subtractColor,
+                    .half = ppu.halfColor,
+                    .clip = @truncate(clip_color_mask),
+                    .fixed = @truncate(fixed_color),
+                };
+                while (done + 8 <= right) : (done += 8) {
+                    const out: *align(1) [8]u32 = @ptrCast(dst);
+                    out.* = mathTile(how, &ppu.cgram, ppu.bgBuffers[0].data[done..][0..8], ppu.bgBuffers[1].data[done..][0..8]);
+                    dst += 32;
+                }
+            }
             // Need to check for each pixel whether to use math or not based on the main screen layer.
-            for (left..right) |i| {
-                const color: u32 = ppu.cgram[ppu.bgBuffers[0].data[i] & 0xff];
+            for (done..right) |i| {
                 const main_layer: u5 = @truncate((ppu.bgBuffers[0].data[i] >> 8) & 0xf);
+                if (flags & (@as(u32, 1) << main_layer) == 0) {
+                    writePixel32(dst, shown[ppu.bgBuffers[0].data[i] & 0xff]);
+                    dst += 4;
+                    continue;
+                }
+                const color: u32 = ppu.cgram[ppu.bgBuffers[0].data[i] & 0xff];
                 var r = color & clip_color_mask;
                 var g = (color >> 5) & clip_color_mask;
                 var b = (color >> 10) & clip_color_mask;
                 var color_map: []const u8 = &ppu.brightnessMult;
-                if (flags & (@as(u32, 1) << main_layer) != 0) {
-                    var color2: u32 = undefined;
-                    if (flags & 0x100 != 0) { // addSubscreen ?
-                        if ((ppu.bgBuffers[1].data[i] & 0xff) != 0) {
-                            color2 = ppu.cgram[ppu.bgBuffers[1].data[i] & 0xff];
-                            color_map = half_color_map;
-                        } else { // Don't halve if ppu->addSubscreen && backdrop
-                            color2 = fixed_color;
-                        }
-                    } else {
-                        color2 = fixed_color;
+                var color2: u32 = undefined;
+                if (flags & 0x100 != 0) { // addSubscreen ?
+                    if ((ppu.bgBuffers[1].data[i] & 0xff) != 0) {
+                        color2 = ppu.cgram[ppu.bgBuffers[1].data[i] & 0xff];
                         color_map = half_color_map;
+                    } else { // Don't halve if ppu->addSubscreen && backdrop
+                        color2 = fixed_color;
                     }
-                    const r2 = color2 & 0x1f;
-                    const g2 = (color2 >> 5) & 0x1f;
-                    const b2 = (color2 >> 10) & 0x1f;
-                    if (flags & 0x200 != 0) { // subtractColor?
-                        r = if (r >= r2) r - r2 else 0;
-                        g = if (g >= g2) g - g2 else 0;
-                        b = if (b >= b2) b - b2 else 0;
-                    } else {
-                        r += r2;
-                        g += g2;
-                        b += b2;
-                    }
+                } else {
+                    color2 = fixed_color;
+                    color_map = half_color_map;
+                }
+                const r2 = color2 & 0x1f;
+                const g2 = (color2 >> 5) & 0x1f;
+                const b2 = (color2 >> 10) & 0x1f;
+                if (flags & 0x200 != 0) { // subtractColor?
+                    r = if (r >= r2) r - r2 else 0;
+                    g = if (g >= g2) g - g2 else 0;
+                    b = if (b >= b2) b - b2 else 0;
+                } else {
+                    r += r2;
+                    g += g2;
+                    b += b2;
                 }
                 writePixel32(dst, color_map[b] | @as(u32, color_map[g]) << 8 | @as(u32, color_map[r]) << 16);
                 dst += 4;

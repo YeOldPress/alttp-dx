@@ -14,6 +14,7 @@ const gen = @import("rules_gen.zig");
 const world_mod = @import("../world.zig");
 const items_mod = @import("../items.zig");
 const locs = @import("../locations.zig");
+const os = @import("../../os.zig");
 
 const Region = data.Region;
 const Ent = data.Ent;
@@ -199,22 +200,42 @@ fn markWorlds(p: *Plan) void {
 }
 
 const kPlanCache = 3;
-threadlocal var g_plans: [kPlanCache]Plan = undefined;
-threadlocal var g_plan_keys: [kPlanCache]u64 = @splat(0);
-threadlocal var g_plan_next: usize = 0;
+const PlanCache = struct {
+    plans: [kPlanCache]Plan = undefined,
+    keys: [kPlanCache]u64 = @splat(0),
+    next: usize = 0,
+};
+
+/// A `T` for each thread. On the Switch, where zig's threadlocal looks for
+/// them through a register nothing sets, there's one, which the main thread
+/// has to itself: nothing else there makes seeds.
+fn PerThread(comptime T: type) type {
+    return struct {
+        const each = struct {
+            threadlocal var v: T = .{};
+        };
+        const one = struct {
+            var v: T = .{};
+        };
+        fn get() *T {
+            return if (os.is_switch) &one.v else &each.v;
+        }
+    };
+}
 
 /// The world's Plan, made when it isn't cached.
 pub fn planFor(w: *const World) *const Plan {
     const key = w.er.key;
-    for (g_plan_keys, 0..) |k, i| {
-        if (k == key and k != 0) return &g_plans[i];
+    const cache = PerThread(PlanCache).get();
+    for (cache.keys, 0..) |k, i| {
+        if (k == key and k != 0) return &cache.plans[i];
     }
-    const i = g_plan_next;
-    g_plan_next = (g_plan_next + 1) % kPlanCache;
-    g_plan_keys[i] = 0;
-    build(&g_plans[i], &w.er, w.cfg);
-    g_plan_keys[i] = key;
-    return &g_plans[i];
+    const i = cache.next;
+    cache.next = (cache.next + 1) % kPlanCache;
+    cache.keys[i] = 0;
+    build(&cache.plans[i], &w.er, w.cfg);
+    cache.keys[i] = key;
+    return &cache.plans[i];
 }
 
 /// The connections' hash, with the settings that change the rules.
@@ -333,10 +354,12 @@ const ReachKey = struct {
 };
 
 const kReachCache = 6;
-threadlocal var g_reach: [kReachCache]Reach = undefined;
-threadlocal var g_reach_keys: [kReachCache]ReachKey = undefined;
-threadlocal var g_reach_valid: [kReachCache]bool = @splat(false);
-threadlocal var g_reach_next: usize = 0;
+const ReachCache = struct {
+    reach: [kReachCache]Reach = undefined,
+    keys: [kReachCache]ReachKey = undefined,
+    valid: [kReachCache]bool = @splat(false),
+    next: usize = 0,
+};
 
 fn keyFor(plan: *const Plan, w: *const World, it: *const Items) ReachKey {
     var k = ReachKey{ .plan = plan.key, .items = it.*, .watched = undefined };
@@ -347,16 +370,17 @@ fn keyFor(plan: *const Plan, w: *const World, it: *const Items) ReachKey {
 /// The Reach for `it` in the world as placed, cached.
 pub fn reachFor(plan: *const Plan, w: *const World, it: *const Items) *const Reach {
     const k = keyFor(plan, w, it);
+    const cache = PerThread(ReachCache).get();
     for (0..kReachCache) |i| {
-        if (g_reach_valid[i] and std.meta.eql(g_reach_keys[i], k)) return &g_reach[i];
+        if (cache.valid[i] and std.meta.eql(cache.keys[i], k)) return &cache.reach[i];
     }
-    const i = g_reach_next;
-    g_reach_next = (g_reach_next + 1) % kReachCache;
-    g_reach_valid[i] = false;
-    compute(plan, w, it, &g_reach[i]);
-    g_reach_keys[i] = k;
-    g_reach_valid[i] = true;
-    return &g_reach[i];
+    const i = cache.next;
+    cache.next = (cache.next + 1) % kReachCache;
+    cache.valid[i] = false;
+    compute(plan, w, it, &cache.reach[i]);
+    cache.keys[i] = k;
+    cache.valid[i] = true;
+    return &cache.reach[i];
 }
 
 /// What `it` reaches in `w`, not cached (the uncle's item rule).

@@ -1172,6 +1172,8 @@ fn SdlRenderer_BeginDraw(width: c_int, height: c_int, pixels: *[*c]u8, pitch: *c
 }
 
 fn SdlRenderer_EndDraw() callconv(.c) void {
+    const paced = @import("os.zig").is_switch;
+    if (paced) c.gpuTimeBegin();
     c.SDL_UnlockTexture(g_texture);
     // SDL_RenderCopy became SDL_RenderTexture, which takes float rects.
     var src = c.SDL_FRect{
@@ -1185,7 +1187,8 @@ fn SdlRenderer_EndDraw() callconv(.c) void {
     var shown = g_texture.?;
     if (g_light_frame) |f| {
         g_light_frame = null;
-        const s: c_int = if (crtPreset() != .off or config.g_config.pixel_scaling == 3) 1 else frameScale();
+        const s: c_int = if (crtPreset() != .off or config.g_config.pixel_scaling == 3) 1 else g_pace.scale(frameScale());
+        g_lit_scale = s;
         if (light_gpu.apply(g_renderer.?, g_texture.?, g_texture_w, g_texture_h, f, s)) |lit| {
             shown = lit;
             src = .{ .x = 0, .y = 0, .w = src.w * @as(f32, @floatFromInt(s)), .h = src.h * @as(f32, @floatFromInt(s)) };
@@ -1199,7 +1202,47 @@ fn SdlRenderer_EndDraw() callconv(.c) void {
     // The built-in randomizer's tracker, beside the game or over it.
     if (g_port_frame and tracker_native.shown())
         tracker_native.present(g_renderer.?, g_snes_width, g_snes_height, renderUnits());
+    if (paced) c.gpuTimeEnd();
+    const worked = if (paced) c.SDL_GetPerformanceCounter() else 0;
     _ = c.SDL_RenderPresent(g_renderer); // vsyncs to 60 FPS?
+    if (paced) keepPace(worked);
+}
+
+/// Only ever moves on the Switch (see pace.zig).
+var g_pace: @import("pace.zig").Pace = .{};
+var g_pace_last: u64 = 0;
+var g_pace_height: c_int = 0;
+var g_pace_frames: u32 = 0;
+var g_lit_scale: c_int = 0;
+
+/// After each frame's shown. `worked` is when the game was done with it, and
+/// had only the screen to wait for.
+fn keepPace(worked: u64) void {
+    const now = c.SDL_GetPerformanceCounter();
+    const tick = 1000 / @as(f32, @floatFromInt(c.SDL_GetPerformanceFrequency()));
+    const ms = @as(f32, @floatFromInt(now -% g_pace_last)) * tick;
+    const cpu = @as(f32, @floatFromInt(worked -% g_pace_last)) * tick;
+    const first = g_pace_last == 0;
+    g_pace_last = now;
+    if (first) return;
+    // Docked and not, it's another GPU speed and another size of screen.
+    const height = pictureHeight();
+    if (height != g_pace_height) {
+        g_pace_height = height;
+        g_pace = .{};
+    }
+    const moved = g_pace.frame(ms, cpu, c.gpuTimeTaken());
+    light_gpu.g_simple = g_pace.simple();
+    // Now and then early on, for the log.
+    g_pace_frames +|= 1;
+    if (g_pace_frames <= 18000 and (moved or g_pace_frames % 600 == 0))
+        std.debug.print("Pace: {d:.1} ms a frame, the game {d:.1}, the GPU {d:.1}; picture {d} high, light at {d}x, {s}step {d}, {s} {x:0>2}\n", .{
+            g_pace.frame_ms,                                                                                 g_pace.cpu_ms,
+            g_pace.gpu_ms,                                                                                   height,
+            g_lit_scale,                                                                                     if (moved) "now " else "",
+            g_pace.step,                                                                                     if (vars.player_is_indoors.* != 0) "room" else "area",
+            if (vars.player_is_indoors.* != 0) vars.dungeon_room_index.* else vars.overworld_screen_index.*,
+        });
 }
 
 /// Shows the frame through the CRT filter, sharp scaling or xBR, with the
@@ -1237,7 +1280,9 @@ const kSdlRendererFuncs = RendererFuncs{
 // The process entry point. Zig's test runner brings its own `main`, so this is
 // only exported when building the game itself.
 comptime {
-    if (!builtin.is_test) @export(&zeldaMain, .{ .name = "main" });
+    // The Switch's main is platform/switch/system.c's, which gives this one
+    // a stack to run on.
+    if (!builtin.is_test) @export(&zeldaMain, .{ .name = if (@import("os.zig").is_switch) "zelda_main" else "main" });
 }
 
 /// Everything the port itself needs before the window opens: its assets,
@@ -1743,7 +1788,9 @@ fn zeldaMain(argc_in: c_int, argv_in: [*][*:0]u8) callconv(.c) c_int {
         // if vsync isn't working, delay manually
         curTick = c.SDL_GetTicks();
 
-        if (!config.g_config.disable_frame_delay) {
+        // (On the Switch it always is, and waiting as well would only have
+        // the next frame miss it.)
+        if (!config.g_config.disable_frame_delay and !@import("os.zig").is_switch) {
             const delays = [3]u8{ 17, 17, 16 }; // 60 fps
             lastTick +%= delays[frameCtr % 3];
 

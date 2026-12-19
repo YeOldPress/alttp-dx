@@ -1,0 +1,589 @@
+#version 300 es
+precision mediump float;
+precision highp int;
+
+layout(std140) uniform Params
+{
+    highp vec4 tex;
+    highp vec4 map;
+    highp vec4 dark;
+    highp vec4 look;
+    highp vec4 weather;
+    highp vec4 water;
+    highp vec4 heat;
+    highp vec4 fx;
+    highp vec4 shocks[6];
+    highp vec4 mirrors[8];
+    highp vec4 air;
+    highp vec4 blooms[8];
+    highp vec4 wake[48];
+    highp vec4 lights[96];
+} _100;
+
+uniform highp sampler2D u_noise;
+uniform highp sampler2D u_mask;
+uniform highp sampler2D u_slope;
+uniform highp sampler2D u_wide;
+uniform highp sampler2D u_soft;
+uniform highp sampler2D u_frame;
+uniform highp sampler2D u_light;
+uniform highp sampler2D u_glow;
+
+in highp vec2 v_uv;
+layout(location = 0) out highp vec4 o_color;
+in highp vec4 v_color;
+
+highp vec2 worldAt(highp vec2 p)
+{
+    return p + _100.water.zw;
+}
+
+highp float waterTime()
+{
+    return _100.water.y;
+}
+
+highp float vnoise(highp vec2 x)
+{
+    highp vec2 i = floor(x);
+    highp vec2 f = fract(x);
+    highp vec2 u = (f * f) * (vec2(3.0) - (f * 2.0));
+    return texture(u_noise, ((mod(i, vec2(256.0)) + u) + vec2(0.5)) / vec2(257.0)).x;
+}
+
+highp float fbm(inout highp vec2 x)
+{
+    highp float v = 0.0;
+    highp float a = 0.5;
+    for (int i = 0; i < 4; i++)
+    {
+        highp vec2 param = x;
+        v += (a * vnoise(param));
+        x = (x * 2.0299999713897705078125) + vec2(17.1000003814697265625, 9.30000019073486328125);
+        a *= 0.5;
+    }
+    return v;
+}
+
+int maskAlpha(highp vec2 uv)
+{
+    return int((texture(u_mask, uv).w * 255.0) + 0.5);
+}
+
+highp vec2 onFrame(highp vec2 p)
+{
+    return clamp(p, vec2(0.5), _100.map.xy - vec2(0.5));
+}
+
+bool isLava(highp vec2 uv)
+{
+    highp float b = texture(u_mask, uv).z * 255.0;
+    return (b > 60.5) && (b < 61.5);
+}
+
+bool seeThrough(highp vec2 uv)
+{
+    highp float b = texture(u_mask, uv).z * 255.0;
+    return (b > 198.5) && (b < 201.5);
+}
+
+highp float hash(highp vec2 p)
+{
+    return fract(sin(dot(p, vec2(41.369998931884765625, 289.1300048828125))) * 15731.7431640625);
+}
+
+highp vec3 hdWater(highp vec2 p, highp vec3 art, bool clear)
+{
+    bool outdoors = _100.water.x > 1.5;
+    highp vec3 normal = vec3(0.0, 0.0, 1.0);
+    highp float churn = 0.0;
+    highp vec2 at = p * _100.map.zw;
+    highp vec4 _313;
+    if (outdoors)
+    {
+        _313 = texture(u_slope, at);
+    }
+    else
+    {
+        _313 = vec4(0.0);
+    }
+    highp vec4 slope = _313;
+    highp vec4 wide = texture(u_wide, at);
+    churn = slope.z;
+    if (outdoors)
+    {
+        normal = normalize(vec3(-slope.xy, 1.0));
+    }
+    highp vec3 base = texture(u_soft, at + ((normal.xy * 2.0) * _100.map.zw)).xyz;
+    if (outdoors)
+    {
+        base = clamp(wide.xyz + ((base - wide.xyz) * 1.39999997615814208984375), vec3(0.0), vec3(1.0));
+    }
+    if (clear)
+    {
+        base = mix(base, art, vec3(0.699999988079071044921875));
+    }
+    highp float t = waterTime();
+    highp vec2 param = p;
+    highp vec2 wp = worldAt(param);
+    highp vec3 sky = vec3(0.86000001430511474609375, 0.930000007152557373046875, 1.0);
+    highp vec2 q = (wp / vec2(56.0)) + vec2(t * 0.000600000028498470783233642578125, t * 0.00039999998989515006542205810546875);
+    highp vec2 param_1 = (q * 0.699999988079071044921875) - vec2(t * 0.0003000000142492353916168212890625, 0.0);
+    highp float _410 = fbm(param_1);
+    highp vec2 param_2 = q + vec2(_410 * 1.60000002384185791015625);
+    highp float _416 = fbm(param_2);
+    highp float cloud = _416;
+    highp float _420;
+    if (clear)
+    {
+        _420 = 0.87999999523162841796875 + (0.25 * cloud);
+    }
+    else
+    {
+        highp float _430;
+        if (outdoors)
+        {
+            _430 = 0.839999973773956298828125 + (0.319999992847442626953125 * cloud);
+        }
+        else
+        {
+            _430 = 0.7200000286102294921875 + (0.60000002384185791015625 * cloud);
+        }
+        _420 = _430;
+    }
+    highp vec3 col = base * _420;
+    highp float _454;
+    if (clear)
+    {
+        _454 = 0.119999997317790985107421875;
+    }
+    else
+    {
+        _454 = outdoors ? 0.20000000298023223876953125 : 0.300000011920928955078125;
+    }
+    col = mix(col, sky, vec3(smoothstep(0.550000011920928955078125, 0.85000002384185791015625, cloud) * _454));
+    if (outdoors)
+    {
+        highp float deep = slope.w;
+        col *= mix(1.07000005245208740234375, 0.800000011920928955078125, smoothstep(0.0, 1.0, deep));
+        highp vec3 sun = vec3(-0.4504280984401702880859375, -0.60057079792022705078125, 0.660627901554107666015625);
+        highp float facing = dot(normal, sun) - sun.z;
+        col *= (1.0 + (facing * 0.75));
+        highp vec3 bounce = reflect(-sun, normal);
+        highp float glint = pow(max(bounce.z, 0.0), 40.0);
+        col += ((vec3(1.0, 0.980000019073486328125, 0.920000016689300537109375) * glint) * 0.449999988079071044921875);
+    }
+    highp vec2 v = wp / vec2(24.0);
+    highp vec2 param_3 = (v * 0.800000011920928955078125) + vec2(t * 0.0010999999940395355224609375, (-t) * 0.0007999999797903001308441162109375);
+    highp float _537 = fbm(param_3);
+    highp float warp = _537;
+    highp vec2 param_4 = (v + vec2(warp * 1.2999999523162841796875)) + vec2((-t) * 0.00069999997504055500030517578125, t * 0.000899999984540045261383056640625);
+    highp float _555 = fbm(param_4);
+    highp float r = _555;
+    highp float wisp = 1.0 - smoothstep(0.0, max(0.02199999988079071044921875, fwidth(r) * 1.5), abs(r - 0.5));
+    col += (((sky * wisp) * (0.07999999821186065673828125 + (0.14000000059604644775390625 * cloud))) * (clear ? 0.699999988079071044921875 : 1.0));
+    highp vec2 cell = floor(wp / vec2(5.0));
+    highp vec2 param_5 = cell;
+    highp float h = hash(param_5);
+    if (h > 0.87999999523162841796875)
+    {
+        highp vec2 param_6 = cell + vec2(7.0);
+        highp vec2 param_7 = cell + vec2(13.0);
+        highp vec2 at_1 = ((cell + vec2(0.25)) + (vec2(hash(param_6), hash(param_7)) * 0.5)) * 5.0;
+        highp float flash = pow(max(0.0, sin((h * 97.0) + (t * (0.02999999932944774627685546875 + (0.0500000007450580596923828125 * h))))), 40.0);
+        col += (((sky * flash) * smoothstep(0.89999997615814208984375, 0.0, length(wp - at_1))) * 0.699999988079071044921875);
+    }
+    highp float around = wide.w;
+    highp vec2 param_8 = (wp / vec2(6.0)) + vec2(t * 0.00200000009499490261077880859375, (-t) * 0.00150000001303851604461669921875);
+    highp float _663 = fbm(param_8);
+    highp float broken = 0.5 + (0.5 * smoothstep(0.3499999940395355224609375, 0.64999997615814208984375, _663));
+    highp float foam = smoothstep(1.0, 0.550000011920928955078125, around) * broken;
+    col = mix(col, vec3(0.949999988079071044921875, 0.980000019073486328125, 1.0), vec3(foam * 0.180000007152557373046875));
+    col = mix(col, vec3(0.949999988079071044921875, 0.980000019073486328125, 1.0), vec3(clamp(churn * 0.1500000059604644775390625, 0.0, 0.20000000298023223876953125) * broken));
+    return col;
+}
+
+highp vec3 reflections(highp vec2 p, inout highp vec3 col)
+{
+    highp float t = waterTime();
+    for (int i = 0; i < 8; i++)
+    {
+        if (float(i) >= _100.fx.z)
+        {
+            break;
+        }
+        highp vec4 m = _100.mirrors[i];
+        highp float depth = p.y - m.z;
+        highp float height = m.z - m.w;
+        bool _1023 = p.x < (m.x - 2.0);
+        bool _1033;
+        if (!_1023)
+        {
+            _1033 = p.x > (m.y + 2.0);
+        }
+        else
+        {
+            _1033 = _1023;
+        }
+        if ((_1033 || (depth < 0.0)) || (depth > height))
+        {
+            continue;
+        }
+        highp float wave = (sin((p.y * 0.89999997615814208984375) + (t * 0.119999997317790985107421875)) * 0.60000002384185791015625) * (0.300000011920928955078125 + (depth / height));
+        highp vec2 q = vec2(p.x + wave, (m.z - depth) - 1.0);
+        highp vec2 param = q;
+        highp vec2 uv = onFrame(param) * _100.tex.zw;
+        highp vec2 param_1 = uv;
+        if ((maskAlpha(param_1) & 1) != 0)
+        {
+            continue;
+        }
+        highp vec3 seen = texture(u_frame, uv).xyz;
+        highp float fade = 0.4199999868869781494140625 * (1.0 - (depth / height));
+        col = mix(col, seen * mix(vec3(1.0), col * 1.60000002384185791015625, vec3(0.449999988079071044921875)), vec3(fade));
+    }
+    return col;
+}
+
+highp vec3 hdLava(highp vec2 p, highp vec3 art)
+{
+    highp vec2 param = p;
+    highp vec2 wp = worldAt(param);
+    highp float t = waterTime() * 0.5;
+    highp vec4 soft = texture(u_soft, p * _100.map.zw);
+    highp vec3 base = soft.xyz;
+    highp vec2 q = wp / vec2(30.0);
+    highp vec2 param_1 = q + vec2(0.0, t * 0.001599999959580600261688232421875);
+    highp float _723 = fbm(param_1);
+    highp vec2 param_2 = (q + vec2(5.19999980926513671875, 1.2999999523162841796875)) - vec2(t * 0.001300000003539025783538818359375, 0.0);
+    highp float _734 = fbm(param_2);
+    highp vec2 flow = vec2(_723, _734);
+    highp vec2 param_3 = ((q * 1.39999997615814208984375) + (flow * 2.400000095367431640625)) + vec2(t * 0.000899999984540045261383056640625, (-t) * 0.00120000005699694156646728515625);
+    highp float _752 = fbm(param_3);
+    highp float heat = _752;
+    highp float molten = smoothstep(0.2199999988079071044921875, 0.550000011920928955078125, heat);
+    highp vec3 crust = base * vec3(0.660000026226043701171875, 0.4199999868869781494140625, 0.37999999523162841796875);
+    highp vec3 col = mix(crust, base * vec3(1.12000000476837158203125, 1.17999994754791259765625, 1.0), vec3(molten));
+    highp vec2 v = (wp / vec2(24.0)) + (flow * 1.2000000476837158203125);
+    highp vec2 param_4 = v + vec2(t * 0.00179999996908009052276611328125, t * 0.0013999999500811100006103515625);
+    highp float _793 = fbm(param_4);
+    highp float r = _793;
+    highp float crack = 1.0 - smoothstep(0.0, max(0.0500000007450580596923828125, fwidth(r) * 2.0), abs(r - 0.5));
+    col = mix(col, vec3(1.0, 0.62000000476837158203125, 0.20000000298023223876953125), vec3((crack * (1.0 - molten)) * 0.60000002384185791015625));
+    highp float throb = 0.5 + (0.5 * sin((t * 0.014999999664723873138427734375) + (heat * 4.0)));
+    col = mix(col, vec3(1.0, 0.86000001430511474609375, 0.449999988079071044921875), vec3(smoothstep(0.680000007152557373046875, 0.85000002384185791015625, heat) * (0.3499999940395355224609375 + (0.25 * throb))));
+    highp vec2 cell = floor(wp / vec2(14.0));
+    highp vec2 param_5 = cell + vec2(3.7000000476837158203125);
+    highp float h = hash(param_5);
+    if (h > 0.550000011920928955078125)
+    {
+        highp float tb = t * 0.3499999940395355224609375;
+        highp vec2 param_6 = cell + vec2(9.1000003814697265625);
+        highp float period = 90.0 + (120.0 * hash(param_6));
+        highp float phase = fract((tb / period) + (h * 7.0));
+        highp vec2 param_7 = cell + vec2(1.2999999523162841796875);
+        highp vec2 param_8 = cell + vec2(5.900000095367431640625);
+        highp vec2 at = ((cell + vec2(0.300000011920928955078125)) + (vec2(hash(param_7), hash(param_8)) * 0.4000000059604644775390625)) * 14.0;
+        highp float d = length(wp - at);
+        highp float size = 1.0 + (3.0 * smoothstep(0.0, 0.119999997317790985107421875, phase));
+        highp float dome = (1.0 - smoothstep(size - 0.800000011920928955078125, size, d)) * step(phase, 0.119999997317790985107421875);
+        col = mix(col, vec3(1.0, 0.800000011920928955078125, 0.4000000059604644775390625), vec3(dome * (0.25 + (0.5 * (1.0 - (d / size))))));
+        highp float since = (phase - 0.119999997317790985107421875) * period;
+        highp float ring = (exp((-pow(d - (size + (since * 0.25)), 2.0)) / 0.800000011920928955078125) * step(0.119999997317790985107421875, phase)) * exp((-since) / 10.0);
+        col = mix(col, vec3(1.0, 0.85000002384185791015625, 0.5), vec3(ring * 0.60000002384185791015625));
+    }
+    highp float around = soft.w;
+    col = mix(crust, col, vec3(0.3499999940395355224609375 + (0.64999997615814208984375 * smoothstep(0.449999988079071044921875, 0.949999988079071044921875, around))));
+    return col;
+}
+
+highp float beamAt(highp vec2 uv)
+{
+    highp vec2 param = uv;
+    return float((maskAlpha(param) & 2) == 0);
+}
+
+highp vec3 windowLight(highp vec2 p, highp vec2 wp, inout highp vec3 c)
+{
+    highp vec2 param = p;
+    highp vec2 param_1 = onFrame(param) * _100.tex.zw;
+    highp float cover = beamAt(param_1);
+    highp vec3 around = c;
+    for (int i = 0; i < 8; i++)
+    {
+        highp float a = (float(i) * 0.785398185253143310546875) + 0.3926999866962432861328125;
+        highp vec2 param_2 = p + (vec2(cos(a), sin(a)) * 2.5);
+        highp vec2 uv = onFrame(param_2) * _100.tex.zw;
+        highp vec2 param_3 = uv;
+        cover += beamAt(param_3);
+        around += texture(u_frame, uv).xyz;
+    }
+    cover /= 9.0;
+    if (cover <= 0.0)
+    {
+        return c;
+    }
+    around /= vec3(9.0);
+    highp float edge = 1.0 - abs((cover * 2.0) - 1.0);
+    c = mix(c, around, vec3(edge * 0.60000002384185791015625));
+    highp float t = waterTime();
+    return c + ((vec3(1.0, 0.949999988079071044921875, 0.800000011920928955078125) * cover) * (0.0500000007450580596923828125 + (0.02999999932944774627685546875 * sin(((t * 0.02500000037252902984619140625) + (wp.y * 0.039999999105930328369140625)) - (wp.x * 0.0199999995529651641845703125)))));
+}
+
+highp vec3 bloom(highp vec2 p, highp vec3 c, highp float near)
+{
+    highp vec3 sum = vec3(0.0);
+    for (int i = 0; i < 12; i++)
+    {
+        highp float a = float(i) * 2.399960041046142578125;
+        highp float r = 1.0 + (4.5 * sqrt((float(i) + 0.5) / 12.0));
+        highp vec2 param = p + (vec2(cos(a), sin(a)) * r);
+        highp vec2 uv = onFrame(param) * _100.tex.zw;
+        highp vec2 param_1 = uv;
+        if ((maskAlpha(param_1) & 1) != 0)
+        {
+            continue;
+        }
+        highp vec3 s = texture(u_frame, uv).xyz;
+        sum += (s * smoothstep(0.550000011920928955078125, 1.0, max(s.x, max(s.y, s.z))));
+    }
+    sum /= vec3(12.0);
+    return c + ((((sum * (vec3(1.0) - c)) * min(near, 1.0)) * 2.0) * _100.air.z);
+}
+
+highp float _noise(highp vec2 p)
+{
+    return fract(sin(dot(p, vec2(12.98980045318603515625, 78.233001708984375)) + (_100.look.z * 0.617999970912933349609375)) * 43758.546875);
+}
+
+void main()
+{
+    highp vec2 p = v_uv * _100.tex.xy;
+    highp vec4 here = texture(u_mask, v_uv);
+    highp vec2 uv = v_uv;
+    highp vec2 from = p;
+    highp vec2 param = p;
+    highp vec2 wp = worldAt(param);
+    highp float t = waterTime();
+    highp vec2 bend = vec2(0.0);
+    highp float front = 0.0;
+    if ((here.x * 255.0) > 0.5)
+    {
+        if (_100.heat.x > 0.0)
+        {
+            highp vec2 param_1 = (wp / vec2(70.0)) + vec2(t * 0.00150000001303851604461669921875, (-t) * 0.0024999999441206455230712890625);
+            highp float _1369 = fbm(param_1);
+            highp float stretch = smoothstep(0.300000011920928955078125, 0.75, _1369);
+            highp float a = sin(((wp.y * 0.550000011920928955078125) + (t * 0.0900000035762786865234375)) + (sin((wp.x * 0.04500000178813934326171875) + (t * 0.0130000002682209014892578125)) * 1.5));
+            highp float b = sin(((wp.y * 1.39999997615814208984375) + (t * 0.1599999964237213134765625)) + (wp.x * 0.02999999932944774627685546875));
+            bend.x += ((((a * 0.64999997615814208984375) + (b * 0.3499999940395355224609375)) * 1.10000002384185791015625) * (0.3499999940395355224609375 + (0.64999997615814208984375 * stretch)));
+            bend.y += ((sin(((wp.x * 0.0900000035762786865234375) + (wp.y * 0.20000000298023223876953125)) + (t * 0.0500000007450580596923828125)) * 0.25) * stretch);
+        }
+        highp float _1441;
+        if (_100.fx.x > 0.0)
+        {
+            highp vec2 param_2 = v_uv;
+            _1441 = float(255 - (maskAlpha(param_2) | 3)) / 255.0;
+        }
+        else
+        {
+            _1441 = 0.0;
+        }
+        highp float hot = _1441;
+        if (hot > 0.0040000001899898052215576171875)
+        {
+            highp vec2 param_3 = (wp / vec2(20.0)) + vec2(0.0, t * 0.0199999995529651641845703125);
+            highp float _1469 = fbm(param_3);
+            highp float flick = 0.60000002384185791015625 + (0.4000000059604644775390625 * _1469);
+            highp float a_1 = sin(((wp.y * 0.800000011920928955078125) + (t * 0.1500000059604644775390625)) + (sin((wp.x * 0.070000000298023223876953125) + (t * 0.0199999995529651641845703125)) * 1.5));
+            highp float b_1 = sin(((wp.y * 1.89999997615814208984375) + (t * 0.23999999463558197021484375)) + (wp.x * 0.0500000007450580596923828125));
+            bend.x += (((((a_1 * 0.60000002384185791015625) + (b_1 * 0.4000000059604644775390625)) * 1.2000000476837158203125) * hot) * flick);
+            bend.y += ((sin(((wp.x * 0.12999999523162841796875) + (wp.y * 0.300000011920928955078125)) + (t * 0.07999999821186065673828125)) * 0.300000011920928955078125) * hot);
+        }
+        for (int i = 0; i < 6; i++)
+        {
+            if (float(i) >= _100.fx.y)
+            {
+                break;
+            }
+            highp vec4 s = _100.shocks[i];
+            highp vec2 d = wp - s.xy;
+            highp float dist = length(d);
+            highp float width = 5.0 + (s.z * 0.100000001490116119384765625);
+            highp float x = (dist - s.z) / width;
+            highp float ring = exp((-x) * x);
+            bend -= (((d / vec2(max(dist, 0.001000000047497451305389404296875))) * ((x * ring) * 2.3299999237060546875)) * s.w);
+            front += (ring * s.w);
+        }
+        if (any(notEqual(bend, vec2(0.0))))
+        {
+            highp vec2 param_4 = p + bend;
+            highp vec2 moved = onFrame(param_4) * _100.tex.zw;
+            if ((texture(u_mask, moved).x * 255.0) > 0.5)
+            {
+                uv = moved;
+                highp vec2 param_5 = p + bend;
+                from = onFrame(param_5);
+            }
+        }
+    }
+    bool _1642 = _100.water.x > 0.0;
+    bool _1651;
+    if (_1642)
+    {
+        _1651 = (texture(u_mask, uv).z * 255.0) > 2.5;
+    }
+    else
+    {
+        _1651 = _1642;
+    }
+    highp float w = float(_1651);
+    highp vec3 c = texture(u_frame, uv).xyz;
+    highp float m = here.x * 255.0;
+    bool _1663 = w > 0.0;
+    bool _1670;
+    if (_1663)
+    {
+        highp vec2 param_6 = uv;
+        _1670 = !isLava(param_6);
+    }
+    else
+    {
+        _1670 = _1663;
+    }
+    if (_1670)
+    {
+        highp vec2 param_7 = uv;
+        highp vec2 param_8 = from;
+        highp vec3 param_9 = c;
+        bool param_10 = seeThrough(param_7);
+        highp vec2 param_11 = from;
+        highp vec3 param_12 = hdWater(param_8, param_9, param_10);
+        highp vec3 _1685 = reflections(param_11, param_12);
+        c = _1685;
+    }
+    bool _1688 = _100.air.x > 0.0;
+    bool _1694;
+    if (_1688)
+    {
+        highp vec2 param_13 = uv;
+        _1694 = isLava(param_13);
+    }
+    else
+    {
+        _1694 = _1688;
+    }
+    if (_1694)
+    {
+        highp vec2 param_14 = from;
+        highp vec3 param_15 = c;
+        c = hdLava(param_14, param_15);
+    }
+    bool _1704 = _100.air.y > 0.0;
+    bool _1711;
+    if (_1704)
+    {
+        _1711 = (here.x * 255.0) > 0.5;
+    }
+    else
+    {
+        _1711 = _1704;
+    }
+    if (_1711)
+    {
+        highp vec2 param_16 = from;
+        highp vec2 param_17 = wp;
+        highp vec3 param_18 = c;
+        highp vec3 _1720 = windowLight(param_16, param_17, param_18);
+        c = _1720;
+    }
+    if ((m > 0.5) && (m < 1.5))
+    {
+        highp vec3 light = texture(u_light, p * _100.map.zw).xyz;
+        highp vec3 base = max(c - _100.dark.xyz, vec3(0.0)) * _100.look.w;
+        highp vec3 lit = base + (c * min(light, vec3(1.0)));
+        highp vec3 over = (c * max(light - vec3(1.0), vec3(0.0))) * _100.look.x;
+        c = min(lit, c) + over;
+    }
+    bool _1770 = m > 0.5;
+    bool _1776;
+    if (_1770)
+    {
+        _1776 = _100.air.z > 0.0;
+    }
+    else
+    {
+        _1776 = _1770;
+    }
+    bool _1782;
+    if (_1776)
+    {
+        _1782 = _100.air.w > 0.0;
+    }
+    else
+    {
+        _1782 = _1776;
+    }
+    if (_1782)
+    {
+        highp float near = 0.0;
+        for (int i_1 = 0; i_1 < 8; i_1++)
+        {
+            if (float(i_1) >= _100.air.w)
+            {
+                break;
+            }
+            highp vec2 d_1 = p - _100.blooms[i_1].xy;
+            near += (_100.blooms[i_1].w * exp((-dot(d_1, d_1)) / ((2.0 * _100.blooms[i_1].z) * _100.blooms[i_1].z)));
+        }
+        if (near > 0.02999999932944774627685546875)
+        {
+            highp vec2 param_19 = p;
+            highp vec3 param_20 = c;
+            highp float param_21 = near;
+            c = bloom(param_19, param_20, param_21);
+        }
+    }
+    bool _1844 = m > 0.5;
+    bool _1850;
+    if (_1844)
+    {
+        _1850 = _100.look.y > 0.0;
+    }
+    else
+    {
+        _1850 = _1844;
+    }
+    if (_1850)
+    {
+        highp vec3 glow = texture(u_glow, p * _100.map.zw).xyz;
+        glow *= _100.look.y;
+        c += (glow * (vec3(1.0) - c));
+    }
+    if (front > 0.0)
+    {
+        c *= (1.0 + (min(front, 5.0) * 0.02999999932944774627685546875));
+    }
+    if ((_100.heat.x > 0.0) && (m > 0.5))
+    {
+        c *= vec3(1.0299999713897705078125, 1.0, 0.959999978542327880859375);
+    }
+    bool _1898 = m > 0.5;
+    bool _1904;
+    if (_1898)
+    {
+        _1904 = _100.weather.x > 0.0;
+    }
+    else
+    {
+        _1904 = _1898;
+    }
+    if (_1904)
+    {
+        c = mix(c, max(c, vec3(0.85000002384185791015625, 0.89999997615814208984375, 1.0)), vec3(_100.weather.x));
+    }
+    highp vec2 param_22 = floor(gl_FragCoord.xy);
+    c += vec3((_noise(param_22) - 0.5) / 255.0);
+    o_color = vec4(clamp(c, vec3(0.0), vec3(1.0)), 1.0);
+}
+

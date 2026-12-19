@@ -37,11 +37,16 @@ const crt = @import("crt.zig");
 
 // ------------------------------------------------------------ the shaders
 
+/// On SDL2 (platform/sdl2/gles.zig) the shaders run in OpenGL ES, in its own
+/// language.
+pub const in_es = @hasDecl(c, "kShadersInEs");
+
 /// A fragment shader of ours, in the forms SDL's GPU renderer can take, and
 /// the render state it's drawn with once it's made.
 const Shader = struct {
     spirv: []const u8,
     msl: []const u8,
+    essl: []const u8,
     shader: ?*c.SDL_GPUShader = null,
     state: ?*c.SDL_GPURenderState = null,
 
@@ -57,6 +62,10 @@ const Shader = struct {
             info.code_size = self.msl.len;
             info.entrypoint = "main0";
             info.format = c.SDL_GPU_SHADERFORMAT_MSL;
+        } else if (in_es) {
+            info.code = self.essl.ptr;
+            info.code_size = self.essl.len;
+            info.format = c.SDL_GPU_SHADERFORMAT_PRIVATE;
         } else return;
         info.stage = c.SDL_GPU_SHADERSTAGE_FRAGMENT;
         info.num_samplers = 1;
@@ -94,9 +103,9 @@ const Shader = struct {
 };
 
 var g_device: ?*c.SDL_GPUDevice = null;
-var g_crt: Shader = .{ .spirv = @embedFile("shaders/crt.frag.spv"), .msl = @embedFile("shaders/crt.frag.msl") };
-var g_ntsc: Shader = .{ .spirv = @embedFile("shaders/ntsc.frag.spv"), .msl = @embedFile("shaders/ntsc.frag.msl") };
-var g_xbr: Shader = .{ .spirv = @embedFile("shaders/xbr.frag.spv"), .msl = @embedFile("shaders/xbr.frag.msl") };
+var g_crt: Shader = .{ .spirv = @embedFile("shaders/crt.frag.spv"), .msl = @embedFile("shaders/crt.frag.msl"), .essl = if (in_es) @embedFile("shaders/crt.frag.essl") else "" };
+var g_ntsc: Shader = .{ .spirv = @embedFile("shaders/ntsc.frag.spv"), .msl = @embedFile("shaders/ntsc.frag.msl"), .essl = if (in_es) @embedFile("shaders/ntsc.frag.essl") else "" };
+var g_xbr: Shader = .{ .spirv = @embedFile("shaders/xbr.frag.spv"), .msl = @embedFile("shaders/xbr.frag.msl"), .essl = if (in_es) @embedFile("shaders/xbr.frag.essl") else "" };
 /// Frames drawn, for the NTSC carrier's phase, which turns every frame.
 var g_frame_count: u32 = 0;
 

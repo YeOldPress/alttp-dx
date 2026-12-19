@@ -1,0 +1,103 @@
+#version 300 es
+precision mediump float;
+precision highp int;
+
+layout(std140) uniform Params
+{
+    highp vec4 tex;
+    highp vec4 look;
+    highp vec4 lights[96];
+} _83;
+
+uniform highp sampler2D u_mask;
+
+in highp vec2 v_uv;
+layout(location = 0) out highp vec4 o_color;
+in highp vec4 v_color;
+
+highp float ray(highp vec2 p, highp vec2 l)
+{
+    highp vec2 d = l - p;
+    highp float len = length(d);
+    if (len < 4.0)
+    {
+        return 1.0;
+    }
+    int steps = int(clamp(len * 0.5, 2.0, 64.0));
+    highp vec2 _step = d / vec2(float(steps));
+    highp float through = 1.0;
+    highp float run = 1.0;
+    bool out_in_open = false;
+    for (int s = 1; s < steps; s++)
+    {
+        highp float solid = texture(u_mask, (p + (_step * float(s))) * _83.tex.zw).y;
+        if (solid > 0.25)
+        {
+            if (out_in_open)
+            {
+                run *= (1.0 - (solid * 0.60000002384185791015625));
+            }
+        }
+        else
+        {
+            out_in_open = true;
+            through *= run;
+            run = 1.0;
+            if (through < 0.00999999977648258209228515625)
+            {
+                break;
+            }
+        }
+    }
+    return through;
+}
+
+highp float reach(highp vec2 p, highp vec2 l)
+{
+    if (_83.look.x <= 0.0)
+    {
+        return 1.0;
+    }
+    highp vec2 d = l - p;
+    highp float len = length(d);
+    if (len < 4.0)
+    {
+        return 1.0;
+    }
+    highp vec2 side = (vec2(-d.y, d.x) / vec2(len)) * 3.5;
+    highp vec2 param = p;
+    highp vec2 param_1 = l - side;
+    highp vec2 param_2 = p;
+    highp vec2 param_3 = l;
+    highp vec2 param_4 = p;
+    highp vec2 param_5 = l + side;
+    highp float through = ((ray(param, param_1) + (ray(param_2, param_3) * 2.0)) + ray(param_4, param_5)) * 0.25;
+    return mix(1.0, through, _83.look.x);
+}
+
+void main()
+{
+    highp vec2 p = v_uv * _83.tex.xy;
+    highp vec3 light = vec3(0.0);
+    int n = int(_83.look.y);
+    for (int i = 0; i < 48; i++)
+    {
+        if (i >= n)
+        {
+            break;
+        }
+        highp vec4 a = _83.lights[i * 2];
+        highp vec4 b = _83.lights[(i * 2) + 1];
+        highp float t = length(p - a.xy) / a.z;
+        if (t >= 1.0)
+        {
+            continue;
+        }
+        highp float k = 1.0 - ((t * t) * (3.0 - (2.0 * t)));
+        highp vec2 param = p;
+        highp vec2 param_1 = a.xy;
+        light += ((b.xyz * k) * reach(param, param_1));
+    }
+    o_color = vec4(light, 1.0);
+}
+

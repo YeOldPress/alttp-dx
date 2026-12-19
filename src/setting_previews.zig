@@ -24,6 +24,7 @@ const Rect = kit.Rect;
 const draw_mod = @import("tools_draw.zig");
 const Color = draw_mod.Color;
 const fileio = @import("fileio.zig");
+const os = @import("os.zig");
 
 const kDir = "previews";
 const kStamp = "previews/stamp.txt";
@@ -167,7 +168,7 @@ var g_textures: [kShots.len]?*c.SDL_Texture = @splat(null);
 var g_wanted: std.atomic.Value(u32) = .init(0);
 var g_stop: std.atomic.Value(bool) = .init(false);
 var g_process: std.atomic.Value(usize) = .init(0);
-var g_thread: ?std.Thread = null;
+var g_thread: ?os.Thread = null;
 var g_started = false;
 /// No assets, or nowhere to keep the pictures: none to show.
 var g_unavailable = false;
@@ -179,7 +180,7 @@ var g_exe: [:0]const u8 = "";
 pub fn start() void {
     if (g_started) return;
     g_started = true;
-    if (!fileio.exists(kAssets)) {
+    if (!os.has_processes or !fileio.exists(kAssets)) {
         g_unavailable = true;
         return;
     }
@@ -228,7 +229,7 @@ pub fn start() void {
         fileio.writeWholeFile(kStamp, stamp) catch {};
     }
     g_stop.store(false, .release);
-    g_thread = std.Thread.spawn(.{}, run, .{}) catch null;
+    g_thread = os.Thread.spawn(.{}, run, .{}) catch null;
 }
 
 /// For a screenshot: takes whatever isn't taken, and waits.

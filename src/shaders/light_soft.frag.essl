@@ -1,0 +1,495 @@
+#version 300 es
+precision mediump float;
+precision highp int;
+
+layout(std140) uniform Params
+{
+    highp vec4 tex;
+    highp vec4 map;
+    highp vec4 dark;
+    highp vec4 look;
+    highp vec4 weather;
+    highp vec4 water;
+    highp vec4 heat;
+    highp vec4 fx;
+    highp vec4 shocks[6];
+    highp vec4 mirrors[8];
+    highp vec4 air;
+    highp vec4 blooms[8];
+    highp vec4 wake[48];
+    highp vec4 lights[96];
+} _116;
+
+uniform highp sampler2D u_mask;
+uniform highp sampler2D u_noise;
+uniform highp sampler2D u_frame;
+uniform highp sampler2D u_light;
+
+in highp vec2 v_uv;
+layout(location = 0) out highp vec4 o_color;
+in highp vec4 v_color;
+
+highp vec3 glowAt(highp vec2 p)
+{
+    highp vec3 glow = vec3(0.0);
+    int n = int(_116.dark.w);
+    for (int i = 0; i < 48; i++)
+    {
+        if (i >= n)
+        {
+            break;
+        }
+        highp vec4 a = _116.lights[i * 2];
+        highp vec4 b = _116.lights[(i * 2) + 1];
+        bool _1235 = a.w <= 0.0;
+        bool _1242;
+        if (!_1235)
+        {
+            _1242 = b.w <= 0.0;
+        }
+        else
+        {
+            _1242 = _1235;
+        }
+        if (_1242)
+        {
+            continue;
+        }
+        highp vec2 d = p - a.xy;
+        highp float g = exp((-dot(d, d)) / ((2.0 * a.w) * a.w));
+        glow += ((normalize(b.xyz + vec3(0.001000000047497451305389404296875)) * b.w) * g);
+    }
+    return glow;
+}
+
+highp vec2 onFrame(highp vec2 p)
+{
+    return clamp(p, vec2(0.5), _116.map.xy - vec2(0.5));
+}
+
+bool wetNear(highp vec2 p)
+{
+    highp vec2 _1294;
+    for (int i = 0; i < 9; i++)
+    {
+        if (i == 8)
+        {
+            _1294 = vec2(0.0);
+        }
+        else
+        {
+            _1294 = vec2(cos(float(i) * 0.785398185253143310546875), sin(float(i) * 0.785398185253143310546875)) * 3.0;
+        }
+        highp vec2 d = _1294;
+        highp vec2 param = p + d;
+        if ((texture(u_mask, onFrame(param) * _116.tex.zw).z * 255.0) > 2.5)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool isLava(highp vec2 uv)
+{
+    highp float b = texture(u_mask, uv).z * 255.0;
+    return (b > 60.5) && (b < 61.5);
+}
+
+highp float lavaNear(highp vec2 p)
+{
+    highp vec2 q = clamp(p, vec2(1.0), _116.map.xy - vec2(1.0)) - vec2(0.5);
+    highp vec2 i = floor(q);
+    highp vec2 f = q - i;
+    highp vec2 param = (i + vec2(0.5)) * _116.tex.zw;
+    highp float a = float(isLava(param));
+    highp vec2 param_1 = (i + vec2(1.5, 0.5)) * _116.tex.zw;
+    highp float b = float(isLava(param_1));
+    highp vec2 param_2 = (i + vec2(0.5, 1.5)) * _116.tex.zw;
+    highp float c = float(isLava(param_2));
+    highp vec2 param_3 = (i + vec2(1.5)) * _116.tex.zw;
+    highp float d = float(isLava(param_3));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+highp vec3 softLava(highp vec2 p, highp vec3 art)
+{
+    highp vec3 dark = vec3(0.0);
+    highp vec3 red = vec3(0.0);
+    highp vec3 orange = vec3(0.0);
+    highp vec3 n3 = vec3(0.0);
+    for (int i = 0; i < 17; i++)
+    {
+        highp vec2 param = p;
+        highp vec2 uv = onFrame(param) * _116.tex.zw;
+        if (i > 0)
+        {
+            highp float a = float(i) * 2.399960041046142578125;
+            highp float r = 1.5 + (8.0 * sqrt((float(i) - 0.5) / 16.0));
+            highp vec2 param_1 = p + (vec2(cos(a), sin(a)) * r);
+            uv = onFrame(param_1) * _116.tex.zw;
+        }
+        highp vec2 param_2 = uv;
+        if (!isLava(param_2))
+        {
+            continue;
+        }
+        highp vec3 c = texture(u_frame, uv).xyz;
+        if (c.y > 0.300000011920928955078125)
+        {
+            orange += c;
+            n3.z += 1.0;
+        }
+        else
+        {
+            if (c.x < 0.75)
+            {
+                dark += c;
+                n3.x += 1.0;
+            }
+            else
+            {
+                red += c;
+                n3.y += 1.0;
+            }
+        }
+    }
+    if (n3.y > 0.0)
+    {
+        red /= vec3(n3.y);
+    }
+    else
+    {
+        if (n3.z > 0.0)
+        {
+            red = (orange / vec3(n3.z)) * vec3(0.90600001811981201171875, 0.2700000107288360595703125, 1.0);
+        }
+        else
+        {
+            if (n3.x > 0.0)
+            {
+                red = (dark / vec3(n3.x)) * vec3(1.559999942779541015625, 1.37000000476837158203125, 1.39999997615814208984375);
+            }
+            else
+            {
+                red = art;
+            }
+        }
+    }
+    highp vec3 _1125;
+    if (n3.x > 0.0)
+    {
+        _1125 = dark / vec3(n3.x);
+    }
+    else
+    {
+        _1125 = red * vec3(0.63999998569488525390625, 0.730000019073486328125, 0.709999978542327880859375);
+    }
+    dark = _1125;
+    highp vec3 _1144;
+    if (n3.z > 0.0)
+    {
+        _1144 = orange / vec3(n3.z);
+    }
+    else
+    {
+        _1144 = red * vec3(1.10000002384185791015625, 3.7000000476837158203125, 1.0);
+    }
+    orange = _1144;
+    return ((dark * 0.2800000011920928955078125) + (red * 0.519999980926513671875)) + (orange * 0.20000000298023223876953125);
+}
+
+highp float bankAround(highp vec2 p)
+{
+    highp float around = 0.0;
+    for (int i = 0; i < 8; i++)
+    {
+        highp float a = (float(i) * 0.785398185253143310546875) + 0.3926999866962432861328125;
+        highp vec2 param = p + (vec2(cos(a), sin(a)) * 3.0);
+        around += lavaNear(param);
+    }
+    return around / 8.0;
+}
+
+bool cleanWater(highp vec2 uv)
+{
+    int b = int((texture(u_mask, uv).z * 255.0) + 0.5);
+    bool _317 = b > 2;
+    bool _323;
+    if (_317)
+    {
+        _323 = (b & 1) == 1;
+    }
+    else
+    {
+        _323 = _317;
+    }
+    return _323 && (b != 61);
+}
+
+highp vec3 softWater(highp vec2 p, highp vec3 art)
+{
+    highp vec3 sum = vec3(0.0);
+    highp float n = 0.0;
+    for (int i = 0; i < 12; i++)
+    {
+        highp float a = float(i) * 2.399960041046142578125;
+        highp float r = 1.5 + (4.5 * sqrt((float(i) + 0.5) / 12.0));
+        highp vec2 param = p + (vec2(cos(a), sin(a)) * r);
+        highp vec2 uv = onFrame(param) * _116.tex.zw;
+        highp vec2 param_1 = uv;
+        if (cleanWater(param_1))
+        {
+            sum += texture(u_frame, uv).xyz;
+            n += 1.0;
+        }
+    }
+    highp vec3 _791;
+    if (n > 0.0)
+    {
+        _791 = sum / vec3(n);
+    }
+    else
+    {
+        _791 = art;
+    }
+    return _791;
+}
+
+highp vec3 wideWater(highp vec2 p, highp vec3 base)
+{
+    highp vec3 wide = vec3(0.0);
+    highp float wn = 0.0;
+    for (int i = 0; i < 12; i++)
+    {
+        highp float a = (float(i) * 2.399960041046142578125) + 1.10000002384185791015625;
+        highp float r = 6.0 + (10.0 * sqrt((float(i) + 0.5) / 12.0));
+        highp vec2 param = p + (vec2(cos(a), sin(a)) * r);
+        highp vec2 uv = onFrame(param) * _116.tex.zw;
+        highp vec2 param_1 = uv;
+        if (cleanWater(param_1))
+        {
+            wide += texture(u_frame, uv).xyz;
+            wn += 1.0;
+        }
+    }
+    highp vec3 _860;
+    if (wn > 0.0)
+    {
+        _860 = wide / vec3(wn);
+    }
+    else
+    {
+        _860 = base;
+    }
+    return _860;
+}
+
+highp float waterNear(highp vec2 p)
+{
+    highp vec2 q = clamp(p, vec2(1.0), _116.map.xy - vec2(1.0)) - vec2(0.5);
+    highp vec2 i = floor(q);
+    highp vec2 f = q - i;
+    highp float a = step(0.0040000001899898052215576171875, texture(u_mask, (i + vec2(0.5)) * _116.tex.zw).z);
+    highp float b = step(0.0040000001899898052215576171875, texture(u_mask, (i + vec2(1.5, 0.5)) * _116.tex.zw).z);
+    highp float c = step(0.0040000001899898052215576171875, texture(u_mask, (i + vec2(0.5, 1.5)) * _116.tex.zw).z);
+    highp float d = step(0.0040000001899898052215576171875, texture(u_mask, (i + vec2(1.5)) * _116.tex.zw).z);
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+highp float shoreAround(highp vec2 p)
+{
+    highp float around = 0.0;
+    for (int i = 0; i < 8; i++)
+    {
+        highp float a = (float(i) * 0.785398185253143310546875) + 0.3926999866962432861328125;
+        highp vec2 param = p + (vec2(cos(a), sin(a)) * 3.5);
+        around += waterNear(param);
+    }
+    return around / 8.0;
+}
+
+highp vec2 worldAt(highp vec2 p)
+{
+    return p + _116.water.zw;
+}
+
+highp float waterTime()
+{
+    return _116.water.y;
+}
+
+highp float vnoise(highp vec2 x)
+{
+    highp vec2 i = floor(x);
+    highp vec2 f = fract(x);
+    highp vec2 u = (f * f) * (vec2(3.0) - (f * 2.0));
+    return texture(u_noise, ((mod(i, vec2(256.0)) + u) + vec2(0.5)) / vec2(257.0)).x;
+}
+
+highp float waveHeight(highp vec2 wp, highp float t)
+{
+    highp float h = 0.0;
+    for (int i = 0; i < 6; i++)
+    {
+        highp float fi = float(i);
+        highp float ang = 0.300000011920928955078125 + (fi * 0.9700000286102294921875);
+        highp float freq = 0.20000000298023223876953125 * pow(1.33000004291534423828125, fi);
+        highp float amp = 0.319999992847442626953125 * pow(0.7799999713897705078125, fi);
+        highp vec2 dir = vec2(cos(ang), sin(ang));
+        highp vec2 param = ((wp / vec2(36.0 - (fi * 3.0))) + vec2(fi * 7.30000019073486328125, fi * 3.099999904632568359375)) + vec2(t * 0.00150000001303851604461669921875);
+        highp float warp = vnoise(param) * 4.0;
+        highp float w = 0.5 + (0.5 * sin(((dot(wp, dir) * freq) - (t * (0.02999999932944774627685546875 + (fi * 0.0089999996125698089599609375)))) + warp));
+        h += ((w * w) * amp);
+    }
+    highp vec2 param_1 = (wp / vec2(3.0)) + vec2(t * 0.01200000010430812835693359375, (-t) * 0.0089999996125698089599609375);
+    h += ((vnoise(param_1) - 0.5) * 0.119999997317790985107421875);
+    return h;
+}
+
+highp float hash(highp vec2 p)
+{
+    return fract(sin(dot(p, vec2(41.369998931884765625, 289.1300048828125))) * 15731.7431640625);
+}
+
+highp vec2 wakeSlope(highp vec2 wp, inout highp float churn)
+{
+    highp vec2 grad = vec2(0.0);
+    churn = 0.0;
+    for (int i = 0; i < 48; i++)
+    {
+        if (float(i) >= _116.fx.w)
+        {
+            break;
+        }
+        highp vec4 k = _116.wake[i];
+        highp vec2 off = wp - k.xy;
+        highp float d = length(off);
+        highp float age = k.z / 96.0;
+        if (d < 8.0)
+        {
+            churn += (((k.w * exp(((-d) * d) / 5.0)) * max(1.0 - (age * 3.0), 0.0)) * 0.670000016689300537109375);
+        }
+        highp float r = 2.0 + (k.z * 0.319999992847442626953125);
+        highp float x = d - r;
+        if ((abs(x) > 6.0) || (d < 0.00999999977648258209228515625))
+        {
+            continue;
+        }
+        highp float s = 1.0 - age;
+        highp float amp = (((k.w * s) * sqrt(s)) * 0.36000001430511474609375) * inversesqrt(1.0 + (r * 0.1500000059604644775390625));
+        highp vec2 param = k.xy;
+        amp *= (0.60000002384185791015625 + (0.800000011920928955078125 * hash(param)));
+        highp float e = exp(((-x) * x) / 4.0);
+        highp float slope = ((1.5 * cos(x * 1.5)) - ((x / 2.0) * sin(x * 1.5))) * e;
+        grad += ((off * (amp * slope)) / vec2(d));
+    }
+    return grad;
+}
+
+highp vec2 surface(highp vec2 p, out highp float churn)
+{
+    highp vec2 param = p;
+    highp vec2 wq = worldAt(param);
+    highp float tw = waterTime();
+    highp float e = 0.75;
+    highp vec2 param_1 = wq + vec2(e, 0.0);
+    highp float param_2 = tw;
+    highp vec2 param_3 = wq - vec2(e, 0.0);
+    highp float param_4 = tw;
+    highp float dx = waveHeight(param_1, param_2) - waveHeight(param_3, param_4);
+    highp vec2 param_5 = wq + vec2(0.0, e);
+    highp float param_6 = tw;
+    highp vec2 param_7 = wq - vec2(0.0, e);
+    highp float param_8 = tw;
+    highp float dy = waveHeight(param_5, param_6) - waveHeight(param_7, param_8);
+    highp vec2 param_9 = wq;
+    highp float param_10;
+    highp vec2 _727 = wakeSlope(param_9, param_10);
+    churn = param_10;
+    return (vec2(dx, dy) * 0.60000002384185791015625) + _727;
+}
+
+highp float deepAround(highp vec2 p)
+{
+    highp vec2 param = p;
+    highp float d = float((texture(u_mask, onFrame(param) * _116.tex.zw).z * 255.0) > 229.5);
+    for (int i = 0; i < 16; i++)
+    {
+        highp float a = (float(i) * 0.3926990032196044921875) + ((i < 8) ? 0.0 : 0.19599999487400054931640625);
+        highp float r = (i < 8) ? 4.5 : 10.0;
+        highp vec2 param_1 = p + (vec2(cos(a), sin(a)) * r);
+        d += float((texture(u_mask, onFrame(param_1) * _116.tex.zw).z * 255.0) > 229.5);
+    }
+    return d / 17.0;
+}
+
+void main()
+{
+    highp vec2 p = v_uv * _116.tex.xy;
+    highp vec3 art = texture(u_frame, v_uv).xyz;
+    o_color = vec4(0.0);
+    if (_116.weather.y > 3.5)
+    {
+        highp vec2 param = p;
+        o_color = vec4(glowAt(param), 1.0);
+        return;
+    }
+    highp vec2 param_1 = p;
+    if (!wetNear(param_1))
+    {
+        return;
+    }
+    if (_116.weather.y < 1.5)
+    {
+        bool _1378 = _116.air.x > 0.0;
+        bool _1385;
+        if (_1378)
+        {
+            highp vec2 param_2 = p;
+            _1385 = lavaNear(param_2) > 0.0;
+        }
+        else
+        {
+            _1385 = _1378;
+        }
+        highp vec4 _1386;
+        if (_1385)
+        {
+            highp vec2 param_3 = p;
+            highp vec3 param_4 = art;
+            highp vec2 param_5 = p;
+            _1386 = vec4(softLava(param_3, param_4), bankAround(param_5));
+        }
+        else
+        {
+            highp vec2 param_6 = p;
+            highp vec3 param_7 = art;
+            _1386 = vec4(softWater(param_6, param_7), 0.0);
+        }
+        o_color = _1386;
+    }
+    else
+    {
+        if (_116.weather.y < 2.5)
+        {
+            highp vec2 param_8 = p;
+            highp vec3 param_9 = art;
+            highp vec2 param_10 = p;
+            highp vec3 param_11 = softWater(param_8, param_9);
+            highp vec2 param_12 = p;
+            o_color = vec4(wideWater(param_10, param_11), shoreAround(param_12));
+        }
+        else
+        {
+            highp vec2 param_13 = p;
+            highp float param_14;
+            highp vec2 _1440 = surface(param_13, param_14);
+            highp float churn = param_14;
+            highp vec2 slope = _1440;
+            highp vec2 param_15 = p;
+            o_color = vec4(slope, churn, deepAround(param_15));
+        }
+    }
+}
+
