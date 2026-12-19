@@ -238,11 +238,22 @@ pub export fn dsp_saveload(dsp: *Dsp, func: *const SaveLoadFunc, ctx: ?*anyopaqu
     func(ctx, &dsp.ram, @sizeOf(Dsp) - @offsetOf(Dsp, "ram"));
 }
 
+/// Which voices are heard, read every cycle, when set: the rest still play,
+/// unheard. `--render`'s MUSIC=0 points it at the sound driver's mask of
+/// voices the sound effects have taken, so only the effects are heard.
+pub var g_heard_voices: ?*const u8 = null;
+
+fn heard(i: usize) bool {
+    const mask = g_heard_voices orelse return true;
+    return mask.* & (@as(u8, 1) << @intCast(i)) != 0;
+}
+
 pub export fn dsp_cycle(dsp: *Dsp) callconv(.c) void {
     var totalL: i32 = 0;
     var totalR: i32 = 0;
     for (0..8) |i| {
         dsp_cycleChannel(dsp, i);
+        if (!heard(i)) continue;
         const ch = &dsp.channel[i];
         totalL += (@as(i32, ch.sampleOut) * ch.volumeL) >> 6;
         totalR += (@as(i32, ch.sampleOut) * ch.volumeR) >> 6;
@@ -296,8 +307,8 @@ fn dsp_handleEcho(dsp: *Dsp, outputL: *i32, outputR: *i32) void {
     // get echo input
     var inL: i32 = 0;
     var inR: i32 = 0;
-    for (dsp.channel) |ch| {
-        if (ch.echoEnable) {
+    for (dsp.channel, 0..) |ch, i| {
+        if (ch.echoEnable and heard(i)) {
             inL = clamp16(inL + ((@as(i32, ch.sampleOut) * ch.volumeL) >> 6));
             inR = clamp16(inR + ((@as(i32, ch.sampleOut) * ch.volumeR) >> 6));
         }

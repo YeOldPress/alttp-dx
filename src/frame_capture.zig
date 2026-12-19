@@ -68,6 +68,101 @@ pub fn writeBmp(path: [*:0]const u8, pixels: []const u32, width: usize, height: 
     try fileio.writeWholeFile(path, out);
 }
 
+/// Every frame of a `--render` and the sound it made, for cutting into
+/// video: VIDEO=<file> gets the frames one after another as raw 0x00RRGGBB
+/// words (ffmpeg's bgr0), AUDIO=<file.wav> the sound at 48000 Hz, stereo,
+/// one sixtieth of a second of it for each frame, so the two line up.
+extern "c" fn fseek(f: *std.c.FILE, offset: c_long, whence: c_int) c_int;
+
+pub const Recorder = struct {
+    pub const sample_rate = 48000;
+    pub const samples_per_frame = sample_rate / 60;
+
+    video: ?*std.c.FILE = null,
+    audio: ?*std.c.FILE = null,
+    audio_bytes: u32 = 0,
+    frames: u32 = 0,
+
+    pub fn open(video_path: ?[]const u8, audio_path: ?[]const u8) !Recorder {
+        var r: Recorder = .{};
+        errdefer r.close();
+        if (video_path) |p| r.video = try create(p);
+        if (audio_path) |p| {
+            r.audio = try create(p);
+            // Its sizes are filled in on closing.
+            const header: [44]u8 = @splat(0);
+            _ = std.c.fwrite(&header, 1, header.len, r.audio.?);
+        }
+        return r;
+    }
+
+    fn create(path: []const u8) !*std.c.FILE {
+        var z: [1024:0]u8 = undefined;
+        if (path.len >= z.len) return error.NameTooLong;
+        @memcpy(z[0..path.len], path);
+        z[path.len] = 0;
+        return std.c.fopen(&z, "wb") orelse error.CantWrite;
+    }
+
+    pub fn frame(r: *Recorder, pixels: []const u32) void {
+        r.frames += 1;
+        const f = r.video orelse return;
+        _ = std.c.fwrite(std.mem.sliceAsBytes(pixels).ptr, 4, pixels.len, f);
+    }
+
+    /// A frame `pitch` bytes a row apart, as a surface holds it.
+    pub fn frameRows(r: *Recorder, pixels: [*]const u8, width: usize, height: usize, pitch: usize) void {
+        r.frames += 1;
+        const f = r.video orelse return;
+        for (0..height) |y| _ = std.c.fwrite(pixels + y * pitch, 4, width, f);
+    }
+
+    /// `samples` is interleaved left and right.
+    pub fn sound(r: *Recorder, samples: []const i16) void {
+        const f = r.audio orelse return;
+        _ = std.c.fwrite(std.mem.sliceAsBytes(samples).ptr, 2, samples.len, f);
+        r.audio_bytes += @intCast(samples.len * 2);
+    }
+
+    pub fn close(r: *Recorder) void {
+        if (r.video) |f| _ = std.c.fclose(f);
+        if (r.audio) |f| {
+            const h = wavHeader(r.audio_bytes);
+            _ = fseek(f, 0, 0); // SEEK_SET
+            _ = std.c.fwrite(&h, 1, h.len, f);
+            _ = std.c.fclose(f);
+        }
+        r.* = .{};
+    }
+};
+
+/// A 16-bit stereo PCM WAV header at Recorder's rate for `data_bytes` of sound.
+pub fn wavHeader(data_bytes: u32) [44]u8 {
+    var h: [44]u8 = undefined;
+    @memcpy(h[0..4], "RIFF");
+    std.mem.writeInt(u32, h[4..8], 36 + data_bytes, .little);
+    @memcpy(h[8..16], "WAVEfmt ");
+    std.mem.writeInt(u32, h[16..20], 16, .little);
+    std.mem.writeInt(u16, h[20..22], 1, .little); // PCM
+    std.mem.writeInt(u16, h[22..24], 2, .little); // stereo
+    std.mem.writeInt(u32, h[24..28], Recorder.sample_rate, .little);
+    std.mem.writeInt(u32, h[28..32], Recorder.sample_rate * 4, .little);
+    std.mem.writeInt(u16, h[32..34], 4, .little);
+    std.mem.writeInt(u16, h[34..36], 16, .little);
+    @memcpy(h[36..40], "data");
+    std.mem.writeInt(u32, h[40..44], data_bytes, .little);
+    return h;
+}
+
+test "a WAV header says 48000 Hz stereo and how much sound follows" {
+    const h = wavHeader(3200);
+    try std.testing.expectEqualSlices(u8, "RIFF", h[0..4]);
+    try std.testing.expectEqual(@as(u32, 3236), std.mem.readInt(u32, h[4..8], .little));
+    try std.testing.expectEqual(@as(u16, 2), std.mem.readInt(u16, h[22..24], .little));
+    try std.testing.expectEqual(@as(u32, 48000), std.mem.readInt(u32, h[24..28], .little));
+    try std.testing.expectEqual(@as(u32, 3200), std.mem.readInt(u32, h[40..44], .little));
+}
+
 test "script steps parse into frame counts and joypad bits" {
     try std.testing.expectEqual(Step{ .frames = 20, .buttons = 0 }, try parseStep("20"));
     try std.testing.expectEqual(Step{ .frames = 1, .buttons = 1 << 3 | 1 << 8 }, try parseStep("1:start+a"));

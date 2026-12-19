@@ -297,7 +297,9 @@ fn runCommand(alloc: std.mem.Allocator, args: []const [:0]const u8) !bool {
         defer p.deinit();
         for (p.songs) |s| std.debug.print("{d}:{s} ", .{ s.number, @tagName(s.bank) });
         std.debug.print("\n", .{});
-        try music.writeWav(alloc, assets, number, out, 8);
+        // An optional fourth argument is how many seconds, 8 unless said.
+        const seconds = if (positional(rest, 3)) |t| std.fmt.parseInt(u32, t, 10) catch return error.Usage else 8;
+        try music.writeWav(alloc, assets, number, out, seconds);
         return true;
     }
     // Undocumented: a frame of the window as a picture, for working on it.

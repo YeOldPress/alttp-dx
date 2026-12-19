@@ -21,6 +21,16 @@ For working on ALTTP-DX rather than playing it.
   GPU renderer. This is how the README's CRT pictures are made. `CRT_FLAT=1`
   leaves off the look's curve and bezel, so shots of different looks line up
   pixel for pixel.
+  `VIDEO=path` keeps every frame, not just the last, one after another as
+  raw 32-bit pixels (ffmpeg's `-f rawvideo -pix_fmt bgr0 -r 60`, at the size
+  it prints; a named pipe into ffmpeg saves the disk). With `CRT=` too, every
+  frame goes through the GPU as the window's do, at `SCALE`, so HD water and
+  lava and the GPU's lighting are in it (`CRT=off SCALE=5` is 1990x1120);
+  without, it's the plain frame, one pixel a SNES pixel. And `AUDIO=path.wav` the sound the script made, at 48000 Hz,
+  a sixtieth of a second of it for each frame so the two line up. `MUSIC=0`
+  leaves the music out of that sound and keeps the sound effects. Set
+  `SET=Sound.EnableMSU=false` to hear the SNES music rather than an MSU
+  pack's.
   `ENTRANCE=n` goes in through dungeon entrance n before the script starts
   and prints the room it lands in, as a way into any room. `POKE=addr:value`
   (comma-separated, `0x` for hex) writes bytes of the game's RAM after that,

@@ -847,6 +847,12 @@ pub export fn zelda_apu_read(adr: u32) callconv(.c) u8 {
     return player().port_to_snes[adr & 0x3];
 }
 
+/// Leaves the music unheard and the sound effects heard, for `--render`'s
+/// MUSIC=0: only the voices the effects have taken from the music get out.
+pub fn hearOnlySoundEffects() void {
+    dsp_mod.g_heard_voices = &player().is_chan_on;
+}
+
 pub export fn ZeldaRenderAudio(audio_buffer: [*]i16, samples: c_int, channels: c_int) callconv(.c) void {
     ZeldaApuLock();
     ZeldaPopApuState();

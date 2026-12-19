@@ -644,8 +644,34 @@ fn renderToFile(ref_arg: [*:0]const u8, script: [*:0]const u8, out: [*:0]const u
     // the lighting and particles carry things over from one drawn frame to
     // the next (which fires were seen burning, how far a room's dimmed).
     const scratch_w: usize = @intCast(g_snes_width);
-    const scratch = std.heap.c_allocator.alloc(u32, scratch_w * @as(usize, @intCast(g_snes_height))) catch return 1;
+    const scratch_h: usize = @intCast(g_snes_height);
+    const scratch = std.heap.c_allocator.alloc(u32, scratch_w * scratch_h) catch return 1;
     defer std.heap.c_allocator.free(scratch);
+    // VIDEO=<file> and AUDIO=<file.wav> keep every frame and its sound, for
+    // cutting into video (frame_capture.Recorder), and MUSIC=0 leaves the
+    // music out of the sound, keeping the sound effects.
+    var video_buf: [1024]u8 = undefined;
+    var audio_buf: [1024]u8 = undefined;
+    var recorder = frame_capture.Recorder.open(renderOpt("VIDEO", &video_buf), renderOpt("AUDIO", &audio_buf)) catch |err| {
+        std.debug.print("--render: could not open VIDEO or AUDIO: {s}\n", .{@errorName(err)});
+        return 1;
+    };
+    defer recorder.close();
+    var music_buf: [8]u8 = undefined;
+    if (renderOpt("MUSIC", &music_buf)) |m| {
+        if (std.mem.eql(u8, m, "0")) audio.hearOnlySoundEffects();
+    }
+    var sound: [frame_capture.Recorder.samples_per_frame * 2]i16 = undefined;
+    // With CRT= too, every frame goes through the GPU as the window's do:
+    // its lighting, HD water and lava, and the look, at SCALE.
+    var crt_buf: [32]u8 = undefined;
+    const crt_name = renderOpt("CRT", &crt_buf);
+    var gpu_video: ?GpuShot = null;
+    if (recorder.video != null) {
+        if (crt_name) |name| gpu_video = GpuShot.init(scratch_w, scratch_h, name) orelse return 1;
+    }
+    var video_w = scratch_w;
+    var video_h = scratch_h;
     var it = std.mem.tokenizeScalar(u8, std.mem.span(script), ',');
     while (it.next()) |text| {
         const step = frame_capture.parseStep(text) catch |err| {
@@ -658,9 +684,35 @@ fn renderToFile(ref_arg: [*:0]const u8, script: [*:0]const u8, out: [*:0]const u
             _ = ZeldaRunFrame(step.buttons);
             rumble.reset();
             tracker_native.afterFrame();
+            lighting.g_gpu = gpu_video != null;
             ZeldaDrawPpuFrame(@ptrCast(scratch.ptr), scratch_w * 4, g_ppu_render_flags & ~kPpuRenderFlags_4x4Mode7);
+            if (recorder.audio != null) {
+                audio.ZeldaRenderAudio(&sound, frame_capture.Recorder.samples_per_frame, 2);
+                recorder.sound(&sound);
+            }
+            if (recorder.video != null) {
+                // What the window draws over the game, as it would.
+                title_dx.drawOver(@ptrCast(scratch.ptr), scratch_w * 4, scratch_w, scratch_h, 1);
+                @import("select_file.zig").drawOver(@ptrCast(scratch.ptr), scratch_w * 4, scratch_w, scratch_h, 1);
+                @import("retry_room.zig").drawOver(@ptrCast(scratch.ptr), scratch_w * 4, scratch_w, scratch_h, 1);
+                settings_menu.drawOver(@ptrCast(scratch.ptr), scratch_w * 4, scratch_w, scratch_h, 1);
+                if (gpu_video) |*gs| {
+                    lighting.g_gpu = false;
+                    const light = lighting.takeGpuFrame(@ptrCast(scratch.ptr), scratch_w * 4);
+                    const shot = gs.shoot(scratch, light, 1) orelse return 1;
+                    defer c.SDL_DestroySurface(shot);
+                    const px = c.SDL_ConvertSurface(shot, c.SDL_PIXELFORMAT_XRGB8888) orelse return 1;
+                    defer c.SDL_DestroySurface(px);
+                    video_w = @intCast(px.*.w);
+                    video_h = @intCast(px.*.h);
+                    recorder.frameRows(@ptrCast(px.*.pixels.?), video_w, video_h, @intCast(px.*.pitch));
+                } else recorder.frame(scratch);
+            }
+            lighting.g_gpu = false;
         }
     }
+    if (gpu_video) |*gs| gs.deinit();
+    if (recorder.video != null) std.debug.print("--render: {d} frames of {d}x{d}\n", .{ recorder.frames, video_w, video_h });
 
     if (std.c.getenv("ENTRANCE") != null or renderOpt("ROOM", &opt_buf) != null) std.debug.print("room 0x{x:0>3}, lights out {d}, lantern {d}, lit torches {d}, layers 0x{x:0>2}/0x{x:0>2}, Link at 0x{x:0>4},0x{x:0>4}, scroll 0x{x:0>4},0x{x:0>4}, module 0x{x:0>2}/0x{x:0>2}\n", .{
         vars.dungeon_room_index.*,            vars.dung_want_lights_out.*,
@@ -677,8 +729,6 @@ fn renderToFile(ref_arg: [*:0]const u8, script: [*:0]const u8, out: [*:0]const u
     defer std.heap.c_allocator.free(pixels);
     // One pixel per SNES pixel, so no 4x Mode 7. With CRT=, the frame's lit
     // by the GPU, as the window does it.
-    var crt_buf: [32]u8 = undefined;
-    const crt_name = renderOpt("CRT", &crt_buf);
     lighting.g_gpu = crt_name != null;
     ZeldaDrawPpuFrame(@ptrCast(pixels.ptr), width * 4, g_ppu_render_flags & ~kPpuRenderFlags_4x4Mode7);
     title_dx.drawOver(@ptrCast(pixels.ptr), width * 4, width, height, 1);
@@ -710,77 +760,11 @@ fn renderToFile(ref_arg: [*:0]const u8, script: [*:0]const u8, out: [*:0]const u
 /// the look's own curve and bezel come with it, as when it's picked in the
 /// menu. Needs SDL's GPU renderer, which is the only one with the shaders.
 fn crtShot(pixels: []u32, width: usize, height: usize, name: []const u8, out: [*:0]const u8, light: ?*const lighting.GpuFrame) c_int {
-    const preset = crt.Preset.fromName(name) orelse {
-        std.debug.print("--render: CRT={s}? off, scanlines, arcade, soft, tv, composite or lcd\n", .{name});
-        return 1;
-    };
-    var scale_buf: [16]u8 = undefined;
-    const scale: usize = if (renderOpt("SCALE", &scale_buf)) |s| std.fmt.parseInt(usize, s, 10) catch 3 else 3;
-    const out_w: c_int = @intCast(width * scale);
-    const out_h: c_int = @intCast(height * scale);
-    // No Dock icon on a Mac for a window nobody sees, which matters when the
-    // start menu is making pictures this way one after another.
-    _ = c.SDL_SetHint(c.SDL_HINT_MAC_BACKGROUND_APP, "1");
-    if (!c.SDL_Init(c.SDL_INIT_VIDEO)) return 1;
-    defer c.SDL_Quit();
-    g_window = c.SDL_CreateWindow("CRT", out_w, out_h, c.SDL_WINDOW_HIDDEN) orelse return 1;
-    defer c.SDL_DestroyWindow(g_window);
-    config.g_config.hdr = false;
-    const r = createGpuRenderer() orelse {
-        std.debug.print("--render: CRT needs SDL's GPU renderer: {s}\n", .{c.SDL_GetError()});
-        return 1;
-    };
-    defer c.SDL_DestroyRenderer(r);
-    crt_gpu.init(r);
-    defer crt_gpu.destroy();
-    if (!crt_gpu.shaderReady()) {
-        std.debug.print("--render: the CRT shaders wouldn't load\n", .{});
-        return 1;
-    }
-    light_gpu.init(r);
-    defer light_gpu.destroy();
-    if (light != null and !light_gpu.ready()) {
-        std.debug.print("--render: the lighting shaders wouldn't load; lit on the CPU\n", .{});
-        lighting.relightFrame(@ptrCast(pixels.ptr), width * 4, light.?);
-    }
-
-    const frame = c.SDL_CreateTexture(r, c.SDL_PIXELFORMAT_XRGB8888, c.SDL_TEXTUREACCESS_STATIC, @intCast(width), @intCast(height)) orelse return 1;
-    defer c.SDL_DestroyTexture(frame);
-    _ = c.SDL_UpdateTexture(frame, null, pixels.ptr, @intCast(width * 4));
-    _ = c.SDL_SetTextureBlendMode(frame, c.SDL_BLENDMODE_NONE);
-    const target = c.SDL_CreateTexture(r, c.SDL_PIXELFORMAT_ARGB8888, c.SDL_TEXTUREACCESS_TARGET, out_w, out_h) orelse return 1;
-    defer c.SDL_DestroyTexture(target);
-    _ = c.SDL_SetRenderTarget(r, target);
-
-    var d = crt.defaultsFor(preset);
-    // CRT_FLAT=1: the look without its curve or bezel, so pictures of
-    // different looks line up pixel for pixel side by side.
-    var flat_buf: [8]u8 = undefined;
-    if (renderOpt("CRT_FLAT", &flat_buf) != null) {
-        d.curvature = 0;
-        d.bezel = false;
-    }
-    var src = c.SDL_FRect{ .x = 0, .y = 0, .w = @floatFromInt(width), .h = @floatFromInt(height) };
-    const area = c.SDL_FRect{ .x = 0, .y = 0, .w = @floatFromInt(out_w), .h = @floatFromInt(out_h) };
-    const frame_scale = crt.scaleFor(out_h, @intCast(height));
-    var game = frame;
-    if (light) |l| {
-        const s: c_int = if (preset == .off) frame_scale else 1;
-        if (light_gpu.apply(r, frame, @intCast(width), @intCast(height), l, s)) |lit| {
-            game = lit;
-            src = .{ .x = 0, .y = 0, .w = src.w * @as(f32, @floatFromInt(s)), .h = src.h * @as(f32, @floatFromInt(s)) };
-        }
-    }
-    _ = c.SDL_SetRenderTarget(r, target);
+    var gs = GpuShot.init(width, height, name) orelse return 1;
+    defer gs.deinit();
     // The same frame a few times over, so the afterglow settles as it
     // would on a picture that's held still.
-    for (0..8) |_| {
-        const f = crt_gpu.draw(r, game, src, @intCast(width), @intCast(height), preset, .{}, frame_scale, d.bezel, false, null) orelse return 1;
-        _ = c.SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
-        _ = c.SDL_RenderClear(r);
-        crt_gpu.present(r, f, area, area, @as(f32, @floatFromInt(d.curvature)) / 100, d.bezel);
-    }
-    const shot = c.SDL_RenderReadPixels(r, null) orelse return 1;
+    const shot = gs.shoot(pixels, light, 8) orelse return 1;
     defer c.SDL_DestroySurface(shot);
     if (!c.SDL_SaveBMP(shot, out)) {
         std.debug.print("--render: could not write {s}: {s}\n", .{ out, c.SDL_GetError() });
@@ -788,6 +772,136 @@ fn crtShot(pixels: []u32, width: usize, height: usize, name: []const u8, out: [*
     }
     return 0;
 }
+
+/// The GPU half of the window, in a window nobody sees: lighting, HD water
+/// and lava, and the CRT look, for --render's pictures, one frame or (with
+/// VIDEO=) every frame of a script.
+const GpuShot = struct {
+    width: usize,
+    height: usize,
+    out_w: c_int,
+    out_h: c_int,
+    preset: crt.Preset,
+    curvature: u8,
+    bezel: bool,
+    r: *c.SDL_Renderer,
+    frame: *c.SDL_Texture,
+    target: *c.SDL_Texture,
+
+    fn init(width: usize, height: usize, name: []const u8) ?GpuShot {
+        const preset = crt.Preset.fromName(name) orelse {
+            std.debug.print("--render: CRT={s}? off, scanlines, arcade, soft, tv, composite or lcd\n", .{name});
+            return null;
+        };
+        var scale_buf: [16]u8 = undefined;
+        const scale: usize = if (renderOpt("SCALE", &scale_buf)) |s| std.fmt.parseInt(usize, s, 10) catch 3 else 3;
+        const out_w: c_int = @intCast(width * scale);
+        const out_h: c_int = @intCast(height * scale);
+        // No Dock icon on a Mac for a window nobody sees, which matters when the
+        // start menu is making pictures this way one after another.
+        _ = c.SDL_SetHint(c.SDL_HINT_MAC_BACKGROUND_APP, "1");
+        if (!c.SDL_Init(c.SDL_INIT_VIDEO)) return null;
+        g_window = c.SDL_CreateWindow("CRT", out_w, out_h, c.SDL_WINDOW_HIDDEN) orelse {
+            c.SDL_Quit();
+            return null;
+        };
+        config.g_config.hdr = false;
+        const r = createGpuRenderer() orelse {
+            std.debug.print("--render: CRT needs SDL's GPU renderer: {s}\n", .{c.SDL_GetError()});
+            c.SDL_DestroyWindow(g_window);
+            c.SDL_Quit();
+            return null;
+        };
+        crt_gpu.init(r);
+        light_gpu.init(r);
+        var gs = GpuShot{
+            .width = width,
+            .height = height,
+            .out_w = out_w,
+            .out_h = out_h,
+            .preset = preset,
+            .curvature = 0,
+            .bezel = false,
+            .r = r,
+            .frame = undefined,
+            .target = undefined,
+        };
+        const fail = struct {
+            fn f(g: *GpuShot, comptime msg: []const u8) ?GpuShot {
+                if (msg.len != 0) std.debug.print(msg, .{});
+                light_gpu.destroy();
+                crt_gpu.destroy();
+                c.SDL_DestroyRenderer(g.r);
+                c.SDL_DestroyWindow(g_window);
+                c.SDL_Quit();
+                return null;
+            }
+        }.f;
+        if (!crt_gpu.shaderReady()) return fail(&gs, "--render: the CRT shaders wouldn't load\n");
+        gs.frame = c.SDL_CreateTexture(r, c.SDL_PIXELFORMAT_XRGB8888, c.SDL_TEXTUREACCESS_STATIC, @intCast(width), @intCast(height)) orelse return fail(&gs, "");
+        _ = c.SDL_SetTextureBlendMode(gs.frame, c.SDL_BLENDMODE_NONE);
+        gs.target = c.SDL_CreateTexture(r, c.SDL_PIXELFORMAT_ARGB8888, c.SDL_TEXTUREACCESS_TARGET, out_w, out_h) orelse {
+            c.SDL_DestroyTexture(gs.frame);
+            return fail(&gs, "");
+        };
+        var d = crt.defaultsFor(preset);
+        // CRT_FLAT=1: the look without its curve or bezel, so pictures of
+        // different looks line up pixel for pixel side by side.
+        var flat_buf: [8]u8 = undefined;
+        if (renderOpt("CRT_FLAT", &flat_buf) != null) {
+            d.curvature = 0;
+            d.bezel = false;
+        }
+        gs.curvature = d.curvature;
+        gs.bezel = d.bezel;
+        return gs;
+    }
+
+    fn deinit(gs: *GpuShot) void {
+        c.SDL_DestroyTexture(gs.target);
+        c.SDL_DestroyTexture(gs.frame);
+        light_gpu.destroy();
+        crt_gpu.destroy();
+        c.SDL_DestroyRenderer(gs.r);
+        c.SDL_DestroyWindow(g_window);
+        c.SDL_Quit();
+    }
+
+    /// The frame lit and drawn through the look, `passes` times (more lets
+    /// a still's afterglow settle), read back as a surface to be freed.
+    fn shoot(gs: *GpuShot, pixels: []u32, light: ?*const lighting.GpuFrame, passes: usize) ?*c.SDL_Surface {
+        const r = gs.r;
+        const width = gs.width;
+        const height = gs.height;
+        if (light != null and !light_gpu.ready()) {
+            std.debug.print("--render: the lighting shaders wouldn't load; lit on the CPU\n", .{});
+            lighting.relightFrame(@ptrCast(pixels.ptr), width * 4, light.?);
+        }
+        _ = c.SDL_UpdateTexture(gs.frame, null, pixels.ptr, @intCast(width * 4));
+        _ = c.SDL_SetRenderTarget(r, gs.target);
+        var src = c.SDL_FRect{ .x = 0, .y = 0, .w = @floatFromInt(width), .h = @floatFromInt(height) };
+        const area = c.SDL_FRect{ .x = 0, .y = 0, .w = @floatFromInt(gs.out_w), .h = @floatFromInt(gs.out_h) };
+        const frame_scale = crt.scaleFor(gs.out_h, @intCast(height));
+        var game = gs.frame;
+        if (light) |l| {
+            if (light_gpu.ready()) {
+                const s: c_int = if (gs.preset == .off) frame_scale else 1;
+                if (light_gpu.apply(r, gs.frame, @intCast(width), @intCast(height), l, s)) |lit| {
+                    game = lit;
+                    src = .{ .x = 0, .y = 0, .w = src.w * @as(f32, @floatFromInt(s)), .h = src.h * @as(f32, @floatFromInt(s)) };
+                }
+            }
+        }
+        _ = c.SDL_SetRenderTarget(r, gs.target);
+        for (0..passes) |_| {
+            const f = crt_gpu.draw(r, game, src, @intCast(width), @intCast(height), gs.preset, .{}, frame_scale, gs.bezel, false, null) orelse return null;
+            _ = c.SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
+            _ = c.SDL_RenderClear(r);
+            crt_gpu.present(r, f, area, area, @as(f32, @floatFromInt(gs.curvature)) / 100, gs.bezel);
+        }
+        return c.SDL_RenderReadPixels(r, null);
+    }
+};
 
 fn crtPreset() crt.Preset {
     return std.enums.fromInt(crt.Preset, config.g_config.crt_filter) orelse .off;
