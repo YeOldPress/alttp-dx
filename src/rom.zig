@@ -80,6 +80,11 @@ pub const Rom = struct {
         return (((ea >> 16) & 0x7f) * 0x8000) + (ea & 0x7fff);
     }
 
+    /// Whether a whole asset file can be built from this ROM.
+    pub fn buildsAssets(self: Rom) bool {
+        return self.language == .us;
+    }
+
     pub fn getByte(self: Rom, ea: u32) u8 {
         return self.bytes[offsetOf(ea)];
     }

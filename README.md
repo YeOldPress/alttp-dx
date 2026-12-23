@@ -149,9 +149,11 @@ the game now, and the old download can go.
 ## Getting started
 
 1. Download the game for your platform and start it.
-2. Drag your US ROM (`.sfc`) onto the window when it asks. The game builds its
-   assets from it once and checks them every time after that. The ROM it
-   wants has the SHA-256
+2. Give it your US ROM (`.sfc`) when it asks: press **Browse** to pick it, or
+   drag it onto the window. Put it in the same folder as the AppImage (or the
+   game, on Windows) and it's found for you, whatever it's called. The game
+   builds its assets from it once and checks them every time after that. The
+   ROM it wants has the SHA-256
    `66871d66be19ad2c34c927d6b14cd8eb6fc3181965b6e517cb361f7316009cfb`.
 3. Press **Play**. A new save file asks how hard you want it, right after you
    name it.
