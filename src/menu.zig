@@ -28,6 +28,7 @@ const updater = @import("updater.zig");
 const start_logo = @import("start_logo.zig");
 const langs = @import("asset_languages.zig");
 const rom_mod = @import("rom.zig");
+const find_rom = @import("find_rom.zig");
 const asset_all = @import("asset_all.zig");
 const c = @import("sdl.zig").c;
 const kit = @import("menu_kit.zig");
@@ -810,7 +811,7 @@ const Modal = enum {
     none,
     /// Asked before leaving, so a stray B does not close the window.
     quit,
-    /// Asked when Build Assets is chosen, since the ROM arrives by drag.
+    /// Where the ROM is: dropped on the window, picked, or already found.
     rom,
     /// What the selected setting does, asked for with Y or I.
     info,
@@ -827,6 +828,11 @@ const Modal = enum {
     /// A newer version: whether to install it, then how that's going.
     update,
 };
+
+/// With a ROM already found it's offered first; without, there's only looking
+/// for one.
+const kRomFoundChoices = [_][]const u8{ "Use It", "Browse" };
+const kRomChoices = [_][]const u8{ "Browse", "Cancel" };
 
 const kMsuChoices = [_][]const u8{ "Folder", "Zip or 7z" };
 
@@ -1544,10 +1550,18 @@ var g_msu_choice: usize = 0;
 var g_msu_pick_lock: ?*c.SDL_Mutex = null;
 var g_msu_pick: ?[:0]u8 = null;
 
+/// What a picker came back with, or null when it failed or was cancelled.
+/// Zenity's cancel arrives as a file with no name.
+fn pickedPath(filelist: [*c]const [*c]const u8) ?[]const u8 {
+    if (filelist == null or filelist[0] == null) return null;
+    const path = std.mem.span(filelist[0]);
+    return if (path.len != 0) path else null;
+}
+
 fn msuPickCallback(userdata: ?*anyopaque, filelist: [*c]const [*c]const u8, filter: c_int) callconv(.c) void {
     _ = .{ userdata, filter };
-    if (filelist == null or filelist[0] == null) return; // failed, or cancelled
-    const copy = std.heap.c_allocator.dupeSentinel(u8, std.mem.span(filelist[0]), 0) catch return;
+    const picked = pickedPath(filelist) orelse return;
+    const copy = std.heap.c_allocator.dupeSentinel(u8, picked, 0) catch return;
     c.SDL_LockMutex(g_msu_pick_lock);
     defer c.SDL_UnlockMutex(g_msu_pick_lock);
     if (g_msu_pick) |old| std.heap.c_allocator.free(old);
@@ -1565,14 +1579,59 @@ fn openMsuPicker(window: *c.SDL_Window, zip: bool) void {
     }
 }
 
+/// Which of the ROM dialog's two buttons is picked.
+var g_rom_choice: usize = 0;
+
+fn romChoices() *const [2][]const u8 {
+    return if (g_rom_path != null) &kRomFoundChoices else &kRomChoices;
+}
+
+/// A ROM picked in the system's own dialog, or that there's no dialog to be
+/// had, waiting under the MSU picker's lock.
+const RomPick = union(enum) { path: [:0]u8, no_picker };
+var g_rom_pick: ?RomPick = null;
+
+fn romPickCallback(userdata: ?*anyopaque, filelist: [*c]const [*c]const u8, filter: c_int) callconv(.c) void {
+    _ = .{ userdata, filter };
+    const answer: RomPick = if (filelist == null) failed: {
+        // Some Linux setups have neither a desktop portal nor zenity.
+        std.debug.print("No file picker: {s}\n", .{c.SDL_GetError()});
+        break :failed .no_picker;
+    } else .{ .path = std.heap.c_allocator.dupeSentinel(u8, pickedPath(filelist) orelse return, 0) catch return };
+    c.SDL_LockMutex(g_msu_pick_lock);
+    defer c.SDL_UnlockMutex(g_msu_pick_lock);
+    if (g_rom_pick) |old| if (old == .path) std.heap.c_allocator.free(old.path);
+    g_rom_pick = answer;
+}
+
+const kRomFilters = [_]c.SDL_DialogFileFilter{
+    .{ .name = "SNES ROM", .pattern = "sfc;smc" },
+    .{ .name = "All files", .pattern = "*" },
+};
+
+fn openRomPicker(window: *c.SDL_Window) void {
+    if (g_msu_pick_lock == null) g_msu_pick_lock = c.SDL_CreateMutex();
+    c.SDL_ShowOpenFileDialog(romPickCallback, null, window, &kRomFilters, kRomFilters.len, null, false);
+}
+
+/// The ROM dialog's answer, once it's come. The caller frees a path.
+fn takeRomPick() ?RomPick {
+    if (g_msu_pick_lock == null) return null;
+    c.SDL_LockMutex(g_msu_pick_lock);
+    defer c.SDL_UnlockMutex(g_msu_pick_lock);
+    const p = g_rom_pick;
+    g_rom_pick = null;
+    return p;
+}
+
 /// A race file picked in the system's own dialog (the randomizer's Race
 /// Seed), waiting under the MSU picker's lock.
 var g_race_pick: ?[:0]u8 = null;
 
 fn racePickCallback(userdata: ?*anyopaque, filelist: [*c]const [*c]const u8, filter: c_int) callconv(.c) void {
     _ = .{ userdata, filter };
-    if (filelist == null or filelist[0] == null) return; // failed, or cancelled
-    const copy = std.heap.c_allocator.dupeSentinel(u8, std.mem.span(filelist[0]), 0) catch return;
+    const picked = pickedPath(filelist) orelse return;
+    const copy = std.heap.c_allocator.dupeSentinel(u8, picked, 0) catch return;
     c.SDL_LockMutex(g_msu_pick_lock);
     defer c.SDL_UnlockMutex(g_msu_pick_lock);
     if (g_race_pick) |old| std.heap.c_allocator.free(old);
@@ -1602,10 +1661,10 @@ var g_race_save: ?RaceSave = null;
 
 fn raceSaveCallback(userdata: ?*anyopaque, filelist: [*c]const [*c]const u8, filter: c_int) callconv(.c) void {
     _ = .{ userdata, filter };
-    const answer: RaceSave = if (filelist == null or filelist[0] == null)
-        .cancelled
+    const answer: RaceSave = if (pickedPath(filelist)) |picked|
+        .{ .path = std.heap.c_allocator.dupeSentinel(u8, picked, 0) catch return }
     else
-        .{ .path = std.heap.c_allocator.dupeSentinel(u8, std.mem.span(filelist[0]), 0) catch return };
+        .cancelled;
     c.SDL_LockMutex(g_msu_pick_lock);
     defer c.SDL_UnlockMutex(g_msu_pick_lock);
     if (g_race_save) |old| if (old == .path) std.heap.c_allocator.free(old.path);
@@ -2274,7 +2333,12 @@ pub fn screenshot(alloc: std.mem.Allocator, which: []const u8, path: [*:0]const 
     if (std.c.getenv("UPDATE")) |u| {
         updater.pretend(std.meta.stringToEnum(updater.Phase, std.mem.span(u)) orelse .available, "V1.8");
     }
-    var modal: Modal = if (std.c.getenv("INFO") != null) .info else if (std.c.getenv("MSU_IMPORT") != null) .msu else if (std.c.getenv("UPDATE_MODAL") != null) .update else .none;
+    // ROM_ASK=1 has the ROM question up, with whatever ROM is about; ROM_ASK=none
+    // as if there were none.
+    var modal: Modal = if (std.c.getenv("ROM_ASK")) |t| ask: {
+        if (std.mem.eql(u8, std.mem.span(t), "none")) g_rom_path = null else lookForRom(alloc);
+        break :ask .rom;
+    } else if (std.c.getenv("INFO") != null) .info else if (std.c.getenv("MSU_IMPORT") != null) .msu else if (std.c.getenv("UPDATE_MODAL") != null) .update else .none;
     // MSU_NAME="Some Pack" has the naming question up; MSU_PROGRESS=n has a
     // pack n percent of the way in, at track 12 of 34.
     if (std.c.getenv("MSU_NAME")) |n| {
@@ -2370,7 +2434,7 @@ fn drawModernMain(page: *const start_page.Page, v: View) void {
         .cursor = v.cursor,
         .assets_line = v.assets.line(),
         .assets_ok = v.assets.playable(),
-        .assets_note = if (v.assets == .missing) "Drag a .sfc ROM onto this window" else "",
+        .assets_note = if (v.assets == .missing) "Press Play to choose your ROM" else "",
         .status = status,
         .status_warn = v.status.len == 0 and v.dirty,
         .version = if (updater.installed == .dev) "Dev build" else updater.installedLabel(&vbuf),
@@ -2390,6 +2454,7 @@ fn drawModernModal(page: *const start_page.Page, v: View) void {
     var buf: [64]u8 = undefined;
     var buf2: [64]u8 = undefined;
     var mine: [40]u8 = undefined;
+    var rom_buf: [256]u8 = undefined;
     // Lines made as it runs live here, for as long as the dialog does.
     var lines: [3]L = undefined;
     var d = start_page.Dialog{ .box = modalRect(), .title = "" };
@@ -2402,21 +2467,22 @@ fn drawModernModal(page: *const start_page.Page, v: View) void {
             d.picked = v.quit_choice;
         },
         .rom => {
-            d.title = "Drop a ROM on this window";
-            if (g_rom_path != null) {
-                d.lines = &.{
-                    L{ .text = "The US or the Japanese one. The name doesn't matter." },
-                    L{ .text = "" },
-                    L{ .text = std.fmt.bufPrint(&buf, "Or press {s} to use", .{pad_names.current.hint("A / Enter", &buf2)}) catch "", .tone = .plain },
-                    L{ .text = kRomPath, .tone = .accent },
-                };
-            } else {
-                d.lines = &.{
-                    L{ .text = "The US or the Japanese one. The name doesn't matter." },
-                    L{ .text = "" },
-                    L{ .text = std.fmt.bufPrint(&buf, "{s} to cancel", .{pad_names.current.hint("B / Esc", &buf2)}) catch "" },
-                };
+            d.title = "Choose your ROM";
+            lines[0] = .{ .text = "Drop a .sfc file here, or browse for one." };
+            lines[1] = .{ .text = "The US or the Japanese one. The name doesn't matter." };
+            d.lines = lines[0..2];
+            if (g_rom_path) |path| {
+                lines[0] = .{ .text = "Found this one. Or drop another here, or browse." };
+                lines[1] = .{ .text = page.paint.fit(.body, std.fs.path.basename(path), d.box.w - 60, &rom_buf), .tone = .accent };
             }
+            // What was wrong with the last one, in here where it isn't dimmed.
+            if (v.status.len != 0) {
+                lines[2] = .{ .text = v.status, .tone = .warn };
+                d.lines = lines[0..3];
+            }
+            d.choices = romChoices();
+            d.choice_rects = &rects;
+            d.picked = g_rom_choice;
         },
         .msu_name => {
             d.title = "Name this pack";
@@ -2536,7 +2602,7 @@ fn pageHints(v: View, out: *[5]start_page.Hint) []const start_page.Hint {
     const list: []const start_page.Hint = switch (v.modal) {
         .none => &.{ .{ .key = "A / Enter", .action = "Select" }, .{ .key = "X / S", .action = "Save" }, .{ .key = "B / Esc", .action = "Quit" } },
         .quit => &.{ choose, .{ .key = "A / Enter", .action = "Confirm" }, cancel },
-        .rom => &.{ .{ .key = "Drop", .action = "A file on the window" }, cancel },
+        .rom => &.{ choose, .{ .key = "A / Enter", .action = "Select" }, cancel },
         .info => &.{.{ .key = "A / B", .action = "Close" }},
         .msu => &.{ choose, .{ .key = "A / Enter", .action = "Browse" }, cancel },
         .msu_name => if (g_msu_pcm != 0)
@@ -3078,7 +3144,7 @@ fn drawMain(renderer: *c.SDL_Renderer, v: View) void {
 
     drawTextCentered(renderer, cx, state_y, v.assets.color(), v.assets.line(), kScale);
     if (v.assets == .missing)
-        drawTextCentered(renderer, cx, state_y + kRowH, kColorTextDim, "DRAG A .SFC ROM ONTO THIS WINDOW", kScale);
+        drawTextCentered(renderer, cx, state_y + kRowH, kColorTextDim, "PRESS PLAY TO CHOOSE YOUR ROM", kScale);
 
     // The randomizer: smaller, and a color of its own, since it plays
     // something other than the port.
@@ -3426,17 +3492,18 @@ fn drawModal(renderer: *c.SDL_Renderer, v: View) void {
             }
         },
         .rom => {
-            drawTextCentered(renderer, cx, box.y + 26, kColorSelect, "DROP A ROM ON THIS WINDOW", kScale);
-            drawTextCentered(renderer, cx, box.y + 26 + kRowH, kColorTextDim, "US OR JAPANESE - THE NAME DOES", kScale);
-            drawTextCentered(renderer, cx, box.y + 26 + kRowH * 2, kColorTextDim, "NOT MATTER, IT IS CHECKED", kScale);
-
-            // Offer the one already sitting beside the game, if there is one.
-            if (g_rom_path != null) {
-                drawTextCentered(renderer, cx, box.y + 120, kColorText, retroHint("OR PRESS A/ENTER TO USE"), kScale);
-                drawTextCentered(renderer, cx, box.y + 120 + kRowH, kColorValue, kRomPath, kScale);
+            drawTextCentered(renderer, cx, box.y + 22, kColorSelect, "CHOOSE YOUR ROM", kScale);
+            if (g_rom_path) |path| {
+                var name_buf: [32]u8 = undefined;
+                drawTextCentered(renderer, cx, box.y + 22 + kRowH, kColorTextDim, "FOUND THIS ONE", kScale);
+                drawTextCentered(renderer, cx, box.y + 22 + kRowH * 2, kColorValue, retroFileName(&name_buf, std.fs.path.basename(path)), kScale);
+                drawTextCentered(renderer, cx, box.y + 22 + kRowH * 3, kColorTextDim, "OR DROP ANOTHER ON THE WINDOW, OR BROWSE", 1);
             } else {
-                drawTextCentered(renderer, cx, box.y + 130, kColorTextDim, retroHint("B/ESC TO CANCEL"), kScale);
+                drawTextCentered(renderer, cx, box.y + 22 + kRowH, kColorTextDim, "DROP A .SFC FILE HERE,", kScale);
+                drawTextCentered(renderer, cx, box.y + 22 + kRowH * 2, kColorTextDim, "OR BROWSE FOR ONE", kScale);
+                drawTextCentered(renderer, cx, box.y + 22 + kRowH * 3, kColorTextDim, "US OR JAPANESE - THE NAME DOESN'T MATTER", 1);
             }
+            drawChoices(renderer, romChoices(), g_rom_choice);
         },
         .msu => {
             drawTextCentered(renderer, cx, box.y + 22, kColorSelect, "IMPORT AN MSU-1 PACK", kScale);
@@ -3553,8 +3620,8 @@ fn drawFooter(renderer: *c.SDL_Renderer, v: View) void {
                 drawText(renderer, 40, footer_y + kRowH, kColorTextDim, retroHint("A/ENTER CONFIRM   B/ESC CANCEL"));
             },
             .rom => {
-                drawText(renderer, 40, footer_y, kColorTextDim, "DROP A FILE ON THE WINDOW");
-                drawText(renderer, 40, footer_y + kRowH, kColorTextDim, retroHint("B/ESC CANCEL"));
+                drawText(renderer, 40, footer_y, kColorTextDim, "LEFT/RIGHT CHOOSE");
+                drawText(renderer, 40, footer_y + kRowH, kColorTextDim, retroHint("A/ENTER CONFIRM   B/ESC CANCEL"));
             },
             .info => drawText(renderer, 40, footer_y + kRowH, kColorTextDim, "A OR B TO CLOSE"),
             .msu => {
@@ -3636,29 +3703,56 @@ fn drawFooter(renderer: *c.SDL_Renderer, v: View) void {
 }
 
 /// Where the ROM was found: beside the game, or in the directory the
-/// launcher was started from. Null when there is none to be had. The path
-/// points into g_rom_buf, which is why that is not a local.
+/// launcher was started from, or wherever it was dropped or picked from. Null
+/// when there is none to be had. The path points into g_rom_buf, which is why
+/// that is not a local.
 var g_rom_path: ?[:0]const u8 = null;
 var g_rom_buf: [4096]u8 = undefined;
 
-/// Looks for the ROM beside the game first, then where the launcher was
-/// started. Building assets is a one-off, and making someone move a file to
-/// do it is a poor greeting.
-fn findRom(start_dir: []const u8, buf: []u8) ?[:0]const u8 {
-    if (fileio.exists(kRomPath)) return kRomPath;
+/// The directory the launcher was started from, before it moved to its own.
+var g_start_dir_buf: [4096]u8 = undefined;
+var g_start_dir: []const u8 = "";
 
-    const joined = std.fmt.bufPrintSentinel(buf, "{s}/{s}", .{ start_dir, kRomPath }, 0) catch return null;
-    if (fileio.exists(joined.ptr)) return joined;
+/// Looks for the ROM by name: beside the game first, then where the launcher
+/// was started, then beside the AppImage. Building assets is a one-off, and
+/// making someone move a file to do it is a poor greeting.
+fn findRom(buf: []u8) ?[:0]const u8 {
+    if (fileio.exists(kRomPath)) return kRomPath;
+    for ([_][]const u8{ g_start_dir, find_rom.appImageFolder() }) |dir| {
+        if (dir.len == 0) continue;
+        const joined = std.fmt.bufPrintSentinel(buf, "{s}/{s}", .{ dir, kRomPath }, 0) catch continue;
+        if (fileio.exists(joined.ptr)) return joined;
+    }
     return null;
 }
 
-/// True for a path ending in a SNES ROM extension, whatever it is called.
-/// .smc is accepted alongside .sfc because it is the same image with a copier
-/// header, which the loader strips; the hash check below is the real gate.
-fn looksLikeRom(path: []const u8) bool {
-    if (path.len < 4) return false;
-    const ext = path[path.len - 4 ..];
-    return std.ascii.eqlIgnoreCase(ext, ".sfc") or std.ascii.eqlIgnoreCase(ext, ".smc");
+/// Looks again as the ROM question goes up, in the same places and then for
+/// one called anything at all. Not done at startup, since it reads files, and
+/// not only once, since a ROM may have been put there since.
+fn lookForRom(alloc: std.mem.Allocator) void {
+    if (g_rom_path) |path| if (fileio.exists(path.ptr)) return;
+    g_rom_path = findRom(&g_rom_buf) orelse
+        find_rom.search(alloc, &.{ ".", g_start_dir, find_rom.appImageFolder() }, &g_rom_buf);
+}
+
+const kNoPicker = "NO PICKER - PUT ROM BESIDE THE GAME";
+
+/// A file's name cut to what a line of the retro dialog holds. The debug font
+/// is ASCII, so anything else in the name is a question mark.
+fn retroFileName(buf: *[32]u8, name: []const u8) []const u8 {
+    const kMax = 28;
+    var n: usize = 0;
+    for (name) |ch| {
+        // One mark a character, not one a byte.
+        if (ch & 0xc0 == 0x80) continue;
+        if (n == kMax) {
+            @memcpy(buf[kMax - 3 .. kMax], "...");
+            break;
+        }
+        buf[n] = if (ch >= 0x20 and ch < 0x7f) ch else '?';
+        n += 1;
+    }
+    return buf[0..n];
 }
 
 fn regionName(lang: rom_mod.Language) []const u8 {
@@ -3677,11 +3771,11 @@ fn regionName(lang: rom_mod.Language) []const u8 {
     };
 }
 
-/// Builds the assets from a ROM the user dropped on the window. The name is
+/// Builds the assets from a ROM the user dropped or picked. The name is
 /// not trusted: the file is identified by hashing it, the same way the
 /// Python tool does, and only the US and Japanese releases can be built from.
 fn buildAssetsFromDrop(alloc: std.mem.Allocator, path: [*:0]const u8) []const u8 {
-    if (!looksLikeRom(std.mem.span(path))) return "NOT A .SFC FILE";
+    if (!find_rom.looksLikeRom(std.mem.span(path))) return "NOT A .SFC FILE";
 
     var rom = rom_mod.Rom.load(alloc, path) catch return "COULD NOT READ THAT FILE";
     defer rom.deinit();
@@ -3883,8 +3977,7 @@ fn oldDataDirectory(buf: []u8, new: []const u8) ?[:0]const u8 {
 /// ~/.local/share/alttp-dx on Linux) for an app bundle or AppImage. A missing
 /// zelda3.ini is written out from the copy built into the game.
 pub fn enterDataDirectory() void {
-    var start_dir_buf: [4096]u8 = undefined;
-    const start_dir = fileio.workingDirectory(&start_dir_buf) catch ".";
+    g_start_dir = fileio.workingDirectory(&g_start_dir_buf) catch "";
 
     if (c.SDL_GetBasePath()) |base_z| {
         const base = std.mem.span(base_z);
@@ -3906,7 +3999,7 @@ pub fn enterDataDirectory() void {
         };
     }
 
-    g_rom_path = findRom(start_dir, &g_rom_buf);
+    g_rom_path = findRom(&g_rom_buf);
 }
 
 extern fn puts(s: [*:0]const u8) c_int;
@@ -4001,7 +4094,7 @@ fn runTools(alloc: std.mem.Allocator, window: *c.SDL_Window, renderer: *c.SDL_Re
 /// randomizer names every seed "VT <hash>" in the ROM's header. Those play
 /// in alttpr-player, a project of their own.
 pub fn isAlttprSeed(path: []const u8) bool {
-    if (!looksLikeRom(path)) return false;
+    if (!find_rom.looksLikeRom(path)) return false;
     var z: [4096:0]u8 = undefined;
     if (path.len >= z.len) return false;
     @memcpy(z[0..path.len], path);
@@ -4105,6 +4198,7 @@ pub fn run(alloc: std.mem.Allocator) !Outcome {
     var vrepeat = Repeat{};
     var hrepeat = Repeat{};
     var modal: Modal = .none;
+    var rom_asked = false;
     var quit_choice: usize = kQuitStay;
     var held = Held{};
 
@@ -4537,6 +4631,27 @@ pub fn run(alloc: std.mem.Allocator) !Outcome {
             if (screen == .rando_home) status = menu_rando_saves.openRaceFile(path);
         }
 
+        // A ROM picked in the system's own dialog, taken as a dropped one is.
+        if (takeRomPick()) |answer| switch (answer) {
+            .path => |path| {
+                defer std.heap.c_allocator.free(path);
+                status = "CHECKING ROM...";
+                drawScreen(renderer, &ini, viewOf(screen, main_cursor, list_cursor, list_top, status, dirty, assets, modal, quit_choice));
+                status = if (isAlttprSeed(path)) "PLAY SEEDS IN ALTTPR-PLAYER" else buildAssetsFromDrop(alloc, path);
+                assets = checkAssets(alloc);
+                if (modal == .rom and assets.playable()) modal = .none;
+            },
+            .no_picker => status = kNoPicker,
+        };
+
+        // The ROM question has just gone up: see what's lying about first.
+        if (modal == .rom and !rom_asked) {
+            lookForRom(alloc);
+            g_rom_choice = 0;
+            status = "";
+        }
+        rom_asked = modal == .rom;
+
         // A folder or zip picked in the system's own dialog.
         if (takeMsuPick()) |path| {
             defer std.heap.c_allocator.free(path);
@@ -4611,14 +4726,24 @@ pub fn run(alloc: std.mem.Allocator) !Outcome {
                     if (back) modal = .none;
                 },
                 .rom => {
-                    // Enter takes the ROM already sitting beside the game,
-                    // when there is one; otherwise only a drop will do.
-                    if (confirm or (clicked and modalRect().contains(hover_x, hover_y))) {
-                        if (g_rom_path != null) {
+                    if (hovered) {
+                        const under = choiceUnder(kRomChoices.len, hover_x, hover_y);
+                        if (g_pointer.enters(under)) g_rom_choice = under.?;
+                    }
+                    const step = if (adjust != 0) adjust else move;
+                    if (step != 0) g_rom_choice = 1 - g_rom_choice;
+                    const over_choice = clicked and choiceUnder(kRomChoices.len, hover_x, hover_y) != null;
+                    if (over_choice) g_rom_choice = choiceUnder(kRomChoices.len, hover_x, hover_y).?;
+                    if (confirm or over_choice) {
+                        const found = g_rom_path != null;
+                        if (found and g_rom_choice == 0) {
                             build = true;
                             modal = .none;
+                        } else if (!found and g_rom_choice == 1) {
+                            modal = .none;
                         } else {
-                            status = "DRAG A .SFC ROM HERE FIRST";
+                            status = "";
+                            openRomPicker(window);
                         }
                     }
                     if (back) modal = .none;
@@ -5344,6 +5469,7 @@ test {
     // The MSU-1 importer's own tests, with the start menu that uses it, and
     // the modern front page's, and the banner it can show.
     _ = msu_import;
+    _ = find_rom;
     _ = start_page;
     _ = start_logo;
     _ = tools_gui;
@@ -5590,17 +5716,21 @@ test "each menu opens on a real setting rather than a heading" {
     try testing.expect(!isSection(kSettings[b]));
 }
 
-test "a dropped file is judged by its extension, not its name" {
-    // The name carries no meaning - people rename their dumps - so anything
-    // ending in a SNES ROM extension is worth hashing, and nothing else is.
-    for ([_][]const u8{
-        "zelda3.sfc", "Zelda3.SFC",        "/tmp/some rom.sfc",
-        "alttp.smc",  "/a/b/HEADERED.SmC", "x.sfc",
-    }) |path| try testing.expect(looksLikeRom(path));
+test "a picker that was cancelled picked nothing" {
+    const none = [_][*c]const u8{null};
+    const blank = [_][*c]const u8{ "", null };
+    const one = [_][*c]const u8{ "/a/b.sfc", null };
+    try testing.expect(pickedPath(null) == null);
+    try testing.expect(pickedPath(&none) == null);
+    try testing.expect(pickedPath(&blank) == null);
+    try testing.expectEqualStrings("/a/b.sfc", pickedPath(&one).?);
+}
 
-    for ([_][]const u8{
-        "zelda3.dat", "rom.zip", "sfc", ".sfc2", "", "a.sf", "zelda3.sfc.txt",
-    }) |path| try testing.expect(!looksLikeRom(path));
+test "a found ROM's name fits the retro dialog" {
+    var buf: [32]u8 = undefined;
+    try testing.expectEqualStrings("zelda3.sfc", retroFileName(&buf, "zelda3.sfc"));
+    try testing.expectEqualStrings("Legend of Zelda, The - A ...", retroFileName(&buf, "Legend of Zelda, The - A Link to the Past (USA).sfc"));
+    try testing.expectEqualStrings("caf?.sfc", retroFileName(&buf, "caf\u{e9}.sfc"));
 }
 
 test "the on-screen strings fit the window" {
@@ -5628,14 +5758,13 @@ test "the on-screen strings fit the window" {
         "START MENU",
         "LEFT/RIGHT CHOOSE",
         "A/ENTER CONFIRM   B/ESC CANCEL",
-        "DROP A FILE ON THE WINDOW",
         "B/ESC CANCEL",
         "QUIT THE GAME?",
         "UNSAVED CHANGES WILL BE LOST",
-        "DROP A ROM ON THIS WINDOW",
-        "US OR JAPANESE - THE NAME DOES",
-        "NOT MATTER, IT IS CHECKED",
-        "OR PRESS A/ENTER TO USE",
+        "CHOOSE YOUR ROM",
+        "DROP A .SFC FILE HERE,",
+        "OR BROWSE FOR ONE",
+        "FOUND THIS ONE",
         "SETTINGS",
         "FEATURES",
         "ESC BACK",
@@ -5643,7 +5772,7 @@ test "the on-screen strings fit the window" {
         "ASSETS MISSING",
         "ASSETS VERIFIED",
         "ASSETS PRESENT - CHECKSUM DIFFERS",
-        "DRAG A .SFC ROM ONTO THIS WINDOW",
+        "PRESS PLAY TO CHOOSE YOUR ROM",
         // The Controls screen.
         "KEYBOARD",
         "CONTROLLER",
@@ -5666,7 +5795,7 @@ test "the on-screen strings fit the window" {
         "COULD NOT READ THAT FILE",
         "COULD NOT SAVE",
         "COULD NOT WRITE ASSETS",
-        "DRAG A .SFC ROM HERE FIRST",
+        kNoPicker,
         "NEED zelda3.sfc TO BUILD ASSETS",
         "NOT A .SFC FILE",
         "NOT THE US OR JAPANESE ROM",

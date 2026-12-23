@@ -149,9 +149,11 @@ the game now, and the old download can go.
 ## Getting started
 
 1. Download the game for your platform and start it.
-2. Drag your ROM (`.sfc`) onto the window when it asks. The game builds its
-   assets from it once and checks them every time after that. It takes the US
-   ROM, whose SHA-256 is
+2. Give it your ROM (`.sfc`) when it asks: press **Browse** to pick it, or
+   drag it onto the window. Put it in the same folder as the AppImage (or the
+   game, on Windows) and it's found for you, whatever it's called. The game
+   builds its assets from it once and checks them every time after that. It
+   takes the US ROM, whose SHA-256 is
    `66871d66be19ad2c34c927d6b14cd8eb6fc3181965b6e517cb361f7316009cfb`, or the
    first Japanese one (1.0), whose is
    `794e040b02c7591b59ad8843b51e7c619b88f87cddc6083a8e7a4027b96a2271`.
