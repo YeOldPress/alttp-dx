@@ -120,14 +120,6 @@ pub fn buildBgGfx(alloc: std.mem.Allocator, rom: Rom) ![]u8 {
     var buf: [tables.kCompBgPtrs.len]u32 = undefined;
     const blocks = try compressedBlocks(alloc, rom, if (rom.language == .ja) japaneseSheets(rom, 0, &buf) else &tables.kCompBgPtrs, 0);
     defer freeAll(alloc, blocks);
-    if (rom.language == .ja) {
-        const n = japanese.kMenuSheet;
-        const sheet = try rom_mod.decomp(alloc, rom, buf[n], false);
-        defer alloc.free(sheet.data);
-        const menus = try japanese.menuSheet(alloc, sheet.data);
-        alloc.free(blocks[n]);
-        blocks[n] = menus;
-    }
     return packArrays(alloc, blocks);
 }
 

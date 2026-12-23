@@ -321,6 +321,7 @@ pub export fn LoadFileSelectGraphics() callconv(.c) void { // 80e4e9
     Do3To4High(@ptrCast(&g_zenv.vram.?[0x5400]), g_ram[0x14000..].ptr);
 
     load_gfx.transferTileFont();
+    if (base_rom.isJapanese()) japanese.menuTiles(g_zenv.vram.?[0x3800..][0 .. 64 * 16]);
 
     _ = Decomp_spr(g_ram[0x14000..].ptr, 0x6b);
     // After the letters, of which the Japanese game has more.
@@ -1353,7 +1354,6 @@ pub export fn NameFile_DoTheNaming() callconv(.c) void { // 8cda4d
         0xf0,  0x100, 0x110, 0x120, 0x130, 0x140, 0x150, 0x160, 0x170, 0x180, 0x190, 0x1a0, 0x1b0, 0x1c0, 0x1d0, 0x1e0,
     };
     const ja = base_rom.isJapanese();
-    const scroll_to: u16 = if (ja) (kJaNameScroll + @as(u16, selectfile_var3.*) * 16) & 0x1ff else @bitCast(kNamePlayer_Tab0[selectfile_var3.*]);
     while (true) {
         var j: i32 = selectfile_var9.*;
         if (j == 0) {
@@ -1363,6 +1363,8 @@ pub export fn NameFile_DoTheNaming() callconv(.c) void { // 8cda4d
         if (j != 0x31)
             selectfile_var9.* +%= 4;
         j -= 1;
+        // Worked out each time around, since holding a direction moves it on.
+        const scroll_to: u16 = if (ja) (kJaNameScroll + @as(u16, selectfile_var3.*) * 16) & 0x1ff else @bitCast(kNamePlayer_Tab0[selectfile_var3.*]);
         if (scroll_to == selectfile_var8.*) {
             selectfile_var9.* = if (joypad1H_last.* & 3 != 0) 0x30 else 0;
             NameFile_CheckForScrollInputX();

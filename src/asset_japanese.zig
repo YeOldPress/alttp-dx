@@ -612,7 +612,7 @@ pub fn menuScreen(alloc: std.mem.Allocator, rom: Rom, index: usize) ![]u8 {
 }
 
 /// The name screen out of the ROM: its words as they are, and its frames with
-/// their pieces where menuSheet puts them.
+/// their pieces where menuTiles puts them.
 fn nameScreen(s: *Screen, rom: Rom) !void {
     // The Japanese game has cleared the letters' box before it gets here,
     // where the port has papered the whole screen.
@@ -650,8 +650,7 @@ fn framePiece(w: u16) ?u16 {
 }
 
 /// The background sheet the file select's frames are in.
-pub const kMenuSheet = 57;
-const kSheetTile = 24;
+const kMenuSheet = 57;
 
 /// Where the menus' code wants each piece of their frames, by its place in
 /// the US game's sheet, and which of the Japanese game's pieces goes there:
@@ -721,36 +720,22 @@ pub const kNameGrid: [10][32]u8 = blk: {
     break :blk grid;
 };
 
-/// kMenuSheet with its pieces where the menus look for them, stored the way
-/// the game's decompressor takes it. `sheet` is the ROM's, decompressed.
-pub fn menuSheet(alloc: std.mem.Allocator, sheet: []const u8) ![]u8 {
-    if (sheet.len != 64 * kSheetTile) return error.BadSheet;
-    var out: [64 * kSheetTile]u8 = sheet[0 .. 64 * kSheetTile].*;
+/// Moves kMenuSheet's pieces, in video memory, to where the menus look for
+/// them. Only for the menus: the story at the start has its dots in it too.
+pub fn menuTiles(tiles: *[64 * 16]u16) void {
+    const sheet = tiles.*;
     for (kMenuPieces) |p| {
-        const to = out[@as(usize, p.at) * kSheetTile ..][0..kSheetTile];
+        const to = tiles[@as(usize, p.at) * 16 ..][0..16];
         const from = sheet[@as(usize, p.from orelse {
             @memset(to, 0);
             continue;
-        }) * kSheetTile ..][0..kSheetTile];
-        // A row is two bytes of the first sixteen and one of the last eight.
-        for (0..8) |y| {
-            const r = if (p.flip_y) 7 - y else y;
-            for ([3][2]usize{ .{ y * 2, r * 2 }, .{ y * 2 + 1, r * 2 + 1 }, .{ 16 + y, 16 + r } }) |b|
-                to[b[0]] = if (p.flip_x) @bitReverse(from[b[1]]) else from[b[1]];
+        }) * 16 ..][0..16];
+        // Eight rows of two of the color's bits, and then of the other two.
+        for (to, 0..) |*w, i| {
+            const r = from[if (p.flip_y) i ^ 7 else i];
+            w.* = if (p.flip_x) @byteSwap(@bitReverse(r)) else r;
         }
     }
-    // Runs of bytes to copy as they are, up to 1024 to a run.
-    var packed_: std.ArrayList(u8) = .empty;
-    errdefer packed_.deinit(alloc);
-    var i: usize = 0;
-    while (i < out.len) {
-        const n = @min(out.len - i, 1024);
-        try packed_.appendSlice(alloc, &.{ 0xe0 | @as(u8, @intCast(n - 1 >> 8)), @truncate(n - 1) });
-        try packed_.appendSlice(alloc, out[i..][0..n]);
-        i += n;
-    }
-    try packed_.append(alloc, 0xff);
-    return packed_.toOwnedSlice(alloc);
 }
 
 // font_ja.png: the two pages one over the other, 32 glyphs across, each in
@@ -927,20 +912,20 @@ test "the overworld's tiles keep their US numbers" {
     for ([_]u16{ 0x23f, 0x393, 0x398, 0x885, 0x892, 0x894 }) |t| try testing.expectEqual(null, jaTile(t));
 }
 
-test "the menus' frames unpack to the sheet they were made from" {
-    const alloc = testing.allocator;
-    var sheet: [64 * kSheetTile]u8 = undefined;
-    for (&sheet, 0..) |*b, i| b.* = @truncate(i * 7 + (i >> 5));
-    const packed_sheet = try menuSheet(alloc, &sheet);
-    defer alloc.free(packed_sheet);
-    var bank: [0x8000]u8 = @splat(0);
-    @memcpy(bank[0..packed_sheet.len], packed_sheet);
-    const back = try rom_mod.decomp(alloc, .{ .bytes = &bank, .language = null, .alloc = alloc }, 0x808000, false);
-    defer alloc.free(back.data);
-    try testing.expectEqual(sheet.len, back.data.len);
+test "the menus' pieces go where the menus look for them" {
+    var tiles: [64 * 16]u16 = undefined;
+    for (&tiles, 0..) |*w, i| w.* = @truncate(i * 0x1357);
+    const sheet = tiles;
+    menuTiles(&tiles);
     // A piece no menu asks for is as it was, and the wall is the wall's.
-    try testing.expectEqualSlices(u8, sheet[0x30 * kSheetTile ..][0..kSheetTile], back.data[0x30 * kSheetTile ..][0..kSheetTile]);
-    try testing.expectEqualSlices(u8, sheet[0x10 * kSheetTile ..][0..kSheetTile], back.data[0x01 * kSheetTile ..][0..kSheetTile]);
+    try testing.expectEqualSlices(u16, sheet[0x30 * 16 ..][0..16], tiles[0x30 * 16 ..][0..16]);
+    try testing.expectEqualSlices(u16, sheet[0x10 * 16 ..][0..16], tiles[0x01 * 16 ..][0..16]);
+    // 0x13 is 0x05 turned both ways: its first row's the last one, and each
+    // row's first pixel, the top bit of both bytes, the last.
+    const from = sheet[0x05 * 16 ..][0..16];
+    const to = tiles[0x13 * 16 ..][0..16];
+    for ([_]usize{ 0, 8 }) |half| for (0..8) |y| for (0..8) |x| for ([_]usize{ 0, 8 }) |byte|
+        try testing.expectEqual(from[half + y] >> @intCast(byte + x) & 1, to[half + 7 - y] >> @intCast(byte + 7 - x) & 1);
 }
 
 test "the naming screen's letters are the ones the Japanese game has there" {

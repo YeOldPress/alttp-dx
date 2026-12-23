@@ -47,18 +47,39 @@ pub fn loadsInGame(data: []const u8) bool {
     return !oldJapanese(data);
 }
 
-/// Built from the Japanese ROM before the file select was in Japanese. Its
-/// names are the same as now, but its screens are in the US font's tiles,
-/// which aren't loaded with it any more.
+/// Built from the Japanese ROM when one of its background sheets was changed
+/// for the file select's sake. It's the game that does that now, and only
+/// there. The names of the assets are the same as ever.
 fn oldJapanese(data: []const u8) bool {
-    // The name screen used to be the port's own, and began with this.
-    const kOldStart = [_]u8{ 0x10, 0xa4, 0x40, 0x2b, 0x7f, 0x14 };
-    const screen = payload(data, kNameScreen) orelse return false;
-    return std.mem.startsWith(u8, screen, &kOldStart);
+    const sheet = part(payload(data, kBgGfx) orelse return false, kMenuSheet) orelse return false;
+    // It was stored as it is, in runs of 1024 bytes and 512, which no ROM's is.
+    return sheet.len == 1541 and std.mem.startsWith(u8, sheet, &.{ 0xe3, 0xff }) and
+        std.mem.startsWith(u8, sheet[1026..], &.{ 0xe1, 0xff });
 }
 
-/// kBgTilemap_1's number.
-const kNameScreen = 100;
+/// kBgGfx's number, and the sheet's in it.
+const kBgGfx = 65;
+const kMenuSheet = 57;
+
+/// Part `i` of an asset that asset_build.zig's packArrays made.
+fn part(a: []const u8, i: usize) ?[]const u8 {
+    if (a.len < 2) return null;
+    const end = a.len - 2;
+    const tail: usize = std.mem.readInt(u16, a[end..][0..2], .little);
+    const wide = tail >= 8192;
+    const last = if (wide) tail - 8192 else tail;
+    const size: usize = if (wide) 4 else 2;
+    const start = last * size;
+    if (i > last or start > end) return null;
+    const at = struct {
+        fn at(b: []const u8, w: bool, k: usize) usize {
+            return if (w) readU32(b, k * 4) else std.mem.readInt(u16, b[k * 2 ..][0..2], .little);
+        }
+    }.at;
+    const from = start + if (i == 0) 0 else at(a, wide, i - 1);
+    const to = if (i == last) end else start + at(a, wide, i);
+    return if (from <= to and to <= end) a[from..to] else null;
+}
 
 /// Asset `n` of a file with the game's header, or null if it's cut short.
 fn payload(data: []const u8, n: usize) ?[]const u8 {
@@ -281,26 +302,35 @@ test "a built zelda3_assets.dat re-serializes to the same bytes" {
     try testing.expectEqualSlices(u8, original, rebuilt);
 }
 
-test "a file from the Japanese ROM with the old name screen is out of date" {
+test "a file from the Japanese ROM with a changed sheet is out of date" {
     const alloc = std.testing.allocator;
-    const names: [kGameAssetCount * 2]u8 = @splat(0);
+    // Sheets with nothing in them but the one, and a file with nothing in it
+    // but those.
+    var gfx: std.ArrayList(u8) = .empty;
+    defer gfx.deinit(alloc);
+    for (0..kMenuSheet + 1) |i| try appendU32(alloc, &gfx, if (i < kMenuSheet) 0 else 1541);
+    const sheet = gfx.items.len;
+    try gfx.appendNTimes(alloc, 0, 1541);
+    gfx.items[sheet..][0..2].* = .{ 0xe3, 0xff };
+    gfx.items[sheet + 1026 ..][0..2].* = .{ 0xe1, 0xff };
+    try gfx.appendSlice(alloc, &.{ kMenuSheet + 1, 8192 >> 8 });
+
     var file: std.ArrayList(u8) = .empty;
     defer file.deinit(alloc);
     try file.appendSlice(alloc, &kGameHeader);
     try file.appendNTimes(alloc, 0, 32);
     try appendU32(alloc, &file, kGameAssetCount);
-    try appendU32(alloc, &file, names.len);
-    for (0..kGameAssetCount) |i| try appendU32(alloc, &file, if (i == kNameScreen) 6 else 3);
-    try file.appendSlice(alloc, &names);
-    var screen: usize = 0;
-    for (0..kGameAssetCount) |i| {
-        while (file.items.len & 3 != 0) try file.append(alloc, 0);
-        if (i == kNameScreen) screen = file.items.len;
-        try file.appendNTimes(alloc, 0, if (i == kNameScreen) 6 else 3);
-    }
-    try std.testing.expect(loadsInGame(file.items));
-    file.items[screen..][0..6].* = .{ 0x10, 0xa4, 0x40, 0x2b, 0x7f, 0x14 };
+    try appendU32(alloc, &file, 3);
+    for (0..kGameAssetCount) |i| try appendU32(alloc, &file, if (i == kBgGfx) @intCast(gfx.items.len) else 0);
+    try file.appendNTimes(alloc, 0, 3);
+    while (file.items.len & 3 != 0) try file.append(alloc, 0);
+    const at = file.items.len;
+    try file.appendSlice(alloc, gfx.items);
+    while (file.items.len & 3 != 0) try file.append(alloc, 0);
+
     try std.testing.expect(!loadsInGame(file.items));
     // Cut short, it's not this that turns it away.
-    try std.testing.expect(loadsInGame(file.items[0..screen]));
+    try std.testing.expect(loadsInGame(file.items[0..at]));
+    file.items[at + sheet] = 0x3f;
+    try std.testing.expect(loadsInGame(file.items));
 }
