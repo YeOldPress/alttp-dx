@@ -354,7 +354,7 @@ fn bgTilemapLength(rom: Rom, start: u32) u32 {
 }
 
 pub fn buildBgTilemap(alloc: std.mem.Allocator, rom: Rom, index: usize) ![]u8 {
-    if (rom.language == .ja and index >= 1 and index <= 4) return japanese.menuScreen(alloc, index);
+    if (rom.language == .ja and index >= 1 and index <= 4) return japanese.menuScreen(alloc, rom, index);
     const start = rom.at(kBgTilemapPtrs[index]);
     return rom.getBytes(alloc, start, bgTilemapLength(rom, start));
 }

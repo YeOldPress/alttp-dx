@@ -11,6 +11,7 @@ const std = @import("std");
 const save = @import("save.zig");
 const options = @import("options.zig");
 const fileio = @import("../fileio.zig");
+const player_name = @import("../player_name.zig");
 
 pub const Settings = save.Settings;
 pub const kFileLen = 0x500;
@@ -64,6 +65,10 @@ pub fn fileIn(sram: *const [kSramLen]u8) ?*const [kFileLen]u8 {
 /// The name a file was given, in letters: the game keeps it as six of the
 /// naming screen's tile numbers.
 pub fn fileName(block: *const [kFileLen]u8, buf: *[6]u8) []const u8 {
+    var letters: [player_name.kLetters]player_name.Letter = undefined;
+    const name = player_name.read(block, &letters);
+    // The menu's font has no kana.
+    if (player_name.hasKana(name)) return player_name.romaji(name, buf);
     var n: usize = 0;
     for (0..6) |i| {
         buf[n] = nameChar(word(block, 0x3d9 + i * 2)) orelse continue;
@@ -446,6 +451,10 @@ test "a file's name reads in letters, and its progress from its bytes" {
     var upper: [kFileLen]u8 = e.block;
     for ([_]u16{ 0x06, 0x20, 0x0f, 0x29, 0x64, 0x6d }, 0..) |t, i| std.mem.writeInt(u16, upper[0x3d9 + i * 2 ..][0..2], t, .little);
     try testing.expectEqualStrings("GQPZ09", fileName(&upper, &nb));
+    // リンク, from the Japanese naming screen.
+    for ([_]player_name.Letter{ .{ .kana = 137 }, .{ .kana = 95 }, .{ .kana = 90 } }, 0..) |l, i| std.mem.writeInt(u16, upper[0x3d9 + i * 2 ..][0..2], l.word(), .little);
+    for (3..6) |i| std.mem.writeInt(u16, upper[0x3d9 + i * 2 ..][0..2], 0xa9, .little);
+    try testing.expectEqualStrings("Rinku", fileName(&upper, &nb));
 }
 
 test "a file whose checksum is off is read from its copy" {

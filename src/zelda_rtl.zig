@@ -539,10 +539,19 @@ pub export fn ZeldaDrawPpuFrame(pixel_buffer: [*]u8, pitch: usize, render_flags:
     } else null;
     defer ppu_mod.g_wide_window1 = null;
 
+    // Where the name screen's letters start, which scroll under the name. The
+    // Japanese game's fill most of the screen.
+    // Put back after, since the game only sets it once a frame, and a frame
+    // can be drawn more than once.
+    const bg3 = &zenvPpu().bgLayer[2];
+    const bg3_scroll = .{ bg3.hScroll, bg3.vScroll };
+    defer bg3.hScroll, bg3.vScroll = bg3_scroll;
+    const name_split: c_int = if (vars.main_module_index.* == 4 and base_rom.isJapanese()) 48 else 128;
+
     var i: c_int = 0;
     while (i <= height) : (i += 1) {
         ppu_mod.g_wide_window1 = if (spot_chan != null and i > 0) spotlightWideWindow(spot_chan.?) else null;
-        if (i == 128 and vars.irq_flag.* != 0) {
+        if (i == name_split and vars.irq_flag.* != 0) {
             zelda_ppu_write(BG3HOFS, @truncate(vars.selectfile_var8.*));
             zelda_ppu_write(BG3HOFS, @truncate(vars.selectfile_var8.* >> 8));
             zelda_ppu_write(BG3VOFS, 0);

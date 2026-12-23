@@ -38,11 +38,39 @@ pub const kGameHeader = [48]u8{
 pub const kGameAssetCount = 165;
 
 /// Whether this version of the game will load `data` as its asset file: the
-/// same check the game makes before it takes one.
+/// same check the game makes before it takes one, and that it isn't one from
+/// the Japanese ROM that's too old to be drawn right.
 pub fn loadsInGame(data: []const u8) bool {
     if (data.len < kHeaderSize + kGameAssetCount * 4) return false;
     if (!std.mem.eql(u8, data[0..48], &kGameHeader)) return false;
-    return readU32(data, 80) == kGameAssetCount;
+    if (readU32(data, 80) != kGameAssetCount) return false;
+    return !oldJapanese(data);
+}
+
+/// Built from the Japanese ROM before the file select was in Japanese. Its
+/// names are the same as now, but its screens are in the US font's tiles,
+/// which aren't loaded with it any more.
+fn oldJapanese(data: []const u8) bool {
+    // The name screen used to be the port's own, and began with this.
+    const kOldStart = [_]u8{ 0x10, 0xa4, 0x40, 0x2b, 0x7f, 0x14 };
+    const screen = payload(data, kNameScreen) orelse return false;
+    return std.mem.startsWith(u8, screen, &kOldStart);
+}
+
+/// kBgTilemap_1's number.
+const kNameScreen = 100;
+
+/// Asset `n` of a file with the game's header, or null if it's cut short.
+fn payload(data: []const u8, n: usize) ?[]const u8 {
+    var at: usize = kHeaderSize + kGameAssetCount * 4 + @as(usize, readU32(data, 84));
+    for (0..n + 1) |i| {
+        at = std.mem.alignForward(usize, at, 4);
+        const size = readU32(data, kHeaderSize + i * 4);
+        if (at > data.len or size > data.len - at) return null;
+        if (i == n) return data[at..][0..size];
+        at += size;
+    }
+    unreachable;
 }
 
 /// How the game casts a payload. Carried so the writer can emit the C header
@@ -251,4 +279,28 @@ test "a built zelda3_assets.dat re-serializes to the same bytes" {
 
     try testing.expectEqual(original.len, rebuilt.len);
     try testing.expectEqualSlices(u8, original, rebuilt);
+}
+
+test "a file from the Japanese ROM with the old name screen is out of date" {
+    const alloc = std.testing.allocator;
+    const names: [kGameAssetCount * 2]u8 = @splat(0);
+    var file: std.ArrayList(u8) = .empty;
+    defer file.deinit(alloc);
+    try file.appendSlice(alloc, &kGameHeader);
+    try file.appendNTimes(alloc, 0, 32);
+    try appendU32(alloc, &file, kGameAssetCount);
+    try appendU32(alloc, &file, names.len);
+    for (0..kGameAssetCount) |i| try appendU32(alloc, &file, if (i == kNameScreen) 6 else 3);
+    try file.appendSlice(alloc, &names);
+    var screen: usize = 0;
+    for (0..kGameAssetCount) |i| {
+        while (file.items.len & 3 != 0) try file.append(alloc, 0);
+        if (i == kNameScreen) screen = file.items.len;
+        try file.appendNTimes(alloc, 0, if (i == kNameScreen) 6 else 3);
+    }
+    try std.testing.expect(loadsInGame(file.items));
+    file.items[screen..][0..6].* = .{ 0x10, 0xa4, 0x40, 0x2b, 0x7f, 0x14 };
+    try std.testing.expect(!loadsInGame(file.items));
+    // Cut short, it's not this that turns it away.
+    try std.testing.expect(loadsInGame(file.items[0..screen]));
 }

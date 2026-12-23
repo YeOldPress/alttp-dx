@@ -267,7 +267,7 @@ pub const kReferenceDigest = "0fe2e4bd75d70f06fb9a74cd3a9cb336c838149b831b56e879
 /// The same for the file built from the Japanese ROM, as this tool builds it.
 /// Nothing else has ever built one, so it's only here to tell a standard file
 /// from a mod, and changes when what goes in that file does.
-pub const kJapaneseDigest = "673df5b0ee527fb245edfacff947ef68b296879dc0cd02adb4ad1ebd2a14f01f";
+pub const kJapaneseDigest = "ff73ee39e4974cbecdd2f629941394bdd371a79579732859791bf7da1ca94e1f";
 
 /// Whether a file with this digest is what this version builds from a ROM
 /// alone, as against a mod or extra languages.

@@ -3,6 +3,9 @@ const std = @import("std");
 const vars = @import("variables.zig");
 const rtl = @import("zelda_rtl_types.zig");
 const base_rom = @import("base_rom.zig");
+const japanese = @import("asset_japanese.zig");
+const player_name = @import("player_name.zig");
+const load_gfx = @import("load_gfx.zig");
 const settings_menu = @import("settings_menu.zig");
 const preview_boot = @import("preview_boot.zig");
 const rando_save = @import("rando/save.zig");
@@ -21,7 +24,6 @@ const kSrmOffs_Health = 0x36c;
 // Still in C: load_gfx.c, overworld.c, messaging.c, misc.c and zelda_rtl.c.
 extern fn Decomp_spr(dst: [*]u8, gfx: c_int) c_int;
 extern fn Do3To4High(vram_ptr: [*]u16, decomp_addr: [*]const u8) void;
-extern fn TransferFontToVRAM() void;
 extern fn LoadDefaultGraphics() void;
 extern fn InitializeTilesets() void;
 extern fn DecompressEnemyDamageSubclasses() void;
@@ -223,17 +225,26 @@ pub export fn SelectFile_Func6_DrawOams2(k: c_int) callconv(.c) void {
     }
 }
 
+/// A file's name in the US font's tiles, with kana spelled out.
+fn usNameTiles(block: [*]const u8) [player_name.kLetters]u16 {
+    var t: [player_name.kLetters]u16 = undefined;
+    for (&t, 0..) |*w, i| w.* = readWord(block + kSrmOffs_Name + i * 2) +% 0x1800;
+    var buf: [player_name.kLetters]player_name.Letter = undefined;
+    const name = player_name.read(block, &buf);
+    if (!player_name.hasKana(name)) return t;
+    t = @splat(player_name.kBlank + 0x1800);
+    var spelled: [player_name.kLetters]u8 = undefined;
+    for (player_name.usLetters(name, &spelled), 0..) |c, i| t[i] = player_name.tile(c) + 0x1800;
+    return t;
+}
+
 pub export fn SelectFile_Func17(k: c_int) callconv(.c) void {
     const kSelectFile_DrawName_VramOffs = [3]u16{ 8, 0x5c, 0xb0 };
     const kSelectFile_DrawName_HealthVramOffs = [3]u16{ 0x16, 0x6a, 0xbe };
     const idx: usize = @intCast(k);
     const srm = sram() + 0x500 * idx;
-    var name = srm + kSrmOffs_Name;
     var dst = vram_upload_data + kSelectFile_DrawName_VramOffs[idx] / 2;
-    var i: i32 = 5;
-    while (i >= 0) : (i -= 1) {
-        const t = readWord(name) +% 0x1800;
-        name += 2;
+    for (usNameTiles(srm)) |t| {
         dst[0] = t;
         dst[21] = t +% 0x10;
         dst += 1;
@@ -309,10 +320,11 @@ pub export fn LoadFileSelectGraphics() callconv(.c) void { // 80e4e9
     _ = Decomp_spr(g_ram[0x14000..].ptr, 0x5f);
     Do3To4High(@ptrCast(&g_zenv.vram.?[0x5400]), g_ram[0x14000..].ptr);
 
-    TransferFontToVRAM();
+    load_gfx.transferTileFont();
 
     _ = Decomp_spr(g_ram[0x14000..].ptr, 0x6b);
-    const dst: [*]u8 = @ptrCast(&g_zenv.vram.?[0x7800]);
+    // After the letters, of which the Japanese game has more.
+    const dst: [*]u8 = @ptrCast(&g_zenv.vram.?[if (base_rom.isJapanese()) 0x7d00 else 0x7800]);
     @memcpy(dst[0 .. 0x300 * @sizeOf(u16)], g_ram[0x14000..][0 .. 0x300 * @sizeOf(u16)]);
 }
 
@@ -452,6 +464,62 @@ fn drawPendingSeed(cv: @import("game_gfx.zig").Canvas) void {
     _ = cv.text(128 - @divTrunc(w, 2), 208, line, .{ 0x000000, 0xf8d830, 0x000000 });
 }
 
+// ------------------------------------------------------------- in Japanese
+//
+// With the Japanese ROM these screens' words are its own, in tiles of its
+// font's sheet (asset_japanese.zig's fontSheet). They're drawn straight into
+// the tilemap like the menu rows below, rather than by the US game's stripes,
+// whose letters and spacing are the US font's.
+
+const words = japanese.words;
+const kJaHeart: u16 = 0x5c0;
+/// A row of letters, most of them with a gap after each as they're wide.
+const kJaNameCols = 7;
+
+fn jaPut(row: usize, col: usize, g: u8) void {
+    const vram = g_zenv.vram orelse return;
+    const at = 0x6000 + row * 32 + col;
+    vram[at] = japanese.kTextColor | player_name.tile(g);
+    vram[at + 32] = vram[at] + 16;
+}
+
+fn jaText(row: usize, col: usize, line: []const u8) void {
+    for (line, 0..) |g, i| jaPut(row, col + i * 2, g);
+}
+
+fn jaClear(row: usize, col: usize, tiles: usize) void {
+    for (col..col + tiles) |x| jaPut(row, x, japanese.kSheetBlank);
+}
+
+/// File `k`'s number and, when there is a file, its name.
+fn jaFile(row: usize, col: usize, k: usize) void {
+    jaPut(row, col, japanese.kDigit0 + 1 + @as(u8, @intCast(k)));
+    jaPut(row, col + 1, words("、")[0]);
+    if (selectfile_arr1[k] == 0) return;
+    var buf: [player_name.kLetters]player_name.Letter = undefined;
+    const name = player_name.read(sram() + k * 0x500, &buf);
+    // One from the US game may have more letters than there's room for apart.
+    const step: usize = if (name.len > player_name.kJapaneseLetters) 1 else 2;
+    for (name, 0..) |l, i| jaPut(row, col + 2 + i * step, japanese.nameGlyph(l));
+}
+
+fn jaHearts(row: usize, col: usize, k: usize) void {
+    const vram = g_zenv.vram orelse return;
+    const n = (sram() + k * 0x500)[kSrmOffs_Health] >> 3;
+    for (0..@min(n, 20)) |i| vram[0x6000 + (row + i / 10) * 32 + col + i % 10] = kJaHeart;
+}
+
+/// Nothing for the stripes to do.
+fn jaNoStripes() void {
+    @as([*]u8, @ptrCast(vram_upload_data))[0] = 0xff;
+}
+
+const kJaFileRow = [3]usize{ 9, 13, 17 };
+const kJaCopyRow = [3]usize{ 11, 14, 17 };
+const kJaTargetRow = [2]usize{ 13, 16 };
+const kJaKillRow = [3]usize{ 13, 16, 19 };
+const kJaConfirmRow = 22;
+
 pub export fn Module01_FileSelect() callconv(.c) void { // 8ccd7d
     BG3HOFS_copy2.* = 0;
     BG3VOFS_copy2.* = 0;
@@ -519,6 +587,7 @@ pub export fn FileSelect_EraseTriforce() callconv(.c) void { // 8ccdf9
     nmi_disable_core_updates.* = 128;
     EnableForceBlank();
     EraseTileMaps_triforce();
+    if (base_rom.isJapanese()) @memset(g_zenv.vram.?[0x6000..0x6800], player_name.tile(japanese.kSheetBlank));
     Palette_LoadForFileSelect();
     flag_update_cgram_in_nmi.* +%= 1;
     submodule_index.* +%= 1;
@@ -587,7 +656,7 @@ const kSelectFile_Func3_Data = [253]u8{
 };
 
 pub export fn FileSelect_TriggerNameStripesAndAdvance() callconv(.c) void { // 8cceb1
-    @memcpy(@as([*]u8, @ptrCast(vram_upload_data))[0..253], &kSelectFile_Func3_Data);
+    if (base_rom.isJapanese()) jaNoStripes() else @memcpy(@as([*]u8, @ptrCast(vram_upload_data))[0..253], &kSelectFile_Func3_Data);
     INIDISP_copy.* = 0xf;
     nmi_disable_core_updates.* = 0;
     submodule_index.* +%= 1;
@@ -656,6 +725,13 @@ fn FileSelect_DrawMenuRows() void {
             vram[0x6000 + (kMenuRow0 + row) * 32 + col] = blank;
     }
 
+    if (base_rom.isJapanese()) {
+        jaText(kMenuRow0, kMenuCol, &words("コピーモード"));
+        jaText(kMenuRow0 + 2, kMenuCol, &words("KILLモード"));
+        jaText(kMenuRow0 + 4, kMenuCol, &words("せってい"));
+        jaText(kMenuRow0 + 4, kMenuQuitCol, &words("おわる"));
+        return;
+    }
     fileSelectDrawWord(kMenuRow0, kMenuCol, &kGlyphs_Copy);
     fileSelectDrawWord(kMenuRow0, kMenuPlayerCol, &kGlyphs_Player);
     fileSelectDrawWord(kMenuRow0 + 2, kMenuCol, &kGlyphs_Erase);
@@ -683,7 +759,11 @@ pub export fn FileSelect_Main() callconv(.c) void { // 8ccebd
             selectfile_arr1[k] = 1;
             SelectFile_Func5_DrawOams(@intCast(k));
             SelectFile_Func6_DrawOams2(@intCast(k));
-            SelectFile_Func17(@intCast(k));
+            if (!base_rom.isJapanese()) SelectFile_Func17(@intCast(k));
+        }
+        if (base_rom.isJapanese()) {
+            jaFile(kJaFileRow[k], 9, k);
+            if (selectfile_arr1[k] != 0) jaHearts(kJaFileRow[k], 18, k);
         }
     }
 
@@ -808,6 +888,8 @@ pub export fn CopyFile_ConfirmSelection() callconv(.c) void { // 8cd0b9
 }
 
 pub export fn FilePicker_DeleteHeaderStripe() callconv(.c) void { // 8cd0c6
+    if (base_rom.isJapanese())
+        return if (submodule_index.* == 3) jaClear(8, 4, 7) else jaClear(10, 17, 7);
     const kFilePicker_DeleteHeaderStripe_Dst = [2]u16{ 4, 0x1e };
     var j: i32 = 1;
     while (j >= 0) : (j -= 1) {
@@ -844,22 +926,26 @@ pub export fn CopyFile_SelectionAndBlinker() callconv(.c) void { // 8cd13f
     const kCopyFile_SelectionAndBlinker_FaerieX = [4]u8{ 36, 36, 36, 28 };
     const kCopyFile_SelectionAndBlinker_FaerieY = [4]u8{ 87, 111, 135, 191 };
 
-    vram_upload_offset.* = 0xac;
-    @memcpy(@as([*]u8, @ptrCast(vram_upload_data))[0..173], &kCopyFile_SelectionAndBlinker_Tab);
+    const ja = base_rom.isJapanese();
+    if (ja) {
+        jaNoStripes();
+        jaText(8, 4, &words("どれを?"));
+        for (kJaCopyRow, 0..) |row, k| jaFile(row, 7, k);
+    } else {
+        vram_upload_offset.* = 0xac;
+        @memcpy(@as([*]u8, @ptrCast(vram_upload_data))[0..173], &kCopyFile_SelectionAndBlinker_Tab);
+    }
 
-    for (0..3) |k| {
+    if (!ja) for (0..3) |k| {
         if (selectfile_arr1[k] & 1 != 0) {
-            var name = sram() + 0x500 * k + kSrmOffs_Name;
             var dst = vram_upload_data + kCopyFile_SelectionAndBlinker_Dst[k] / 2;
-            for (0..6) |_| {
-                const t = readWord(name) +% 0x1800;
-                name += 2;
+            for (usNameTiles(sram() + 0x500 * k)) |t| {
                 dst[0] = t;
                 dst[10] = t +% 0x10;
                 dst += 1;
             }
         }
-    }
+    };
     FileSelect_DrawFairy(
         kCopyFile_SelectionAndBlinker_FaerieX[selectfile_R16.*],
         kCopyFile_SelectionAndBlinker_FaerieY[selectfile_R16.*],
@@ -894,11 +980,18 @@ pub export fn CopyFile_SelectionAndBlinker() callconv(.c) void { // 8cd13f
             return;
         }
         selectfile_R20.* = @as(u16, selectfile_R16.*) * 2;
-        @memcpy(
+        if (ja) {
+            for (kJaCopyRow, 0..) |row, k| {
+                if (k != selectfile_R16.*) jaClear(row, 7, 2 + kJaNameCols);
+            }
+            // Just the box for where to.
+            const box = kCopyFile_SelectionAndBlinker_Tab1[24..];
+            @memcpy(@as([*]u8, @ptrCast(vram_upload_data))[0..box.len], box);
+        } else @memcpy(
             @as([*]u8, @ptrCast(vram_upload_data + 26))[0..73],
             &kCopyFile_SelectionAndBlinker_Tab1,
         );
-        if (selectfile_R16.* != 2) {
+        if (!ja and selectfile_R16.* != 2) {
             const dst = vram_upload_data + @as(usize, selectfile_R16.*) * 6;
             dst[26] = 0x2762;
             dst[29] = 0x4762;
@@ -948,11 +1041,16 @@ pub export fn CopyFile_TargetSelectionAndBlink() callconv(.c) void { // 8cd27b
         }
     }
 
-    const kCopyFile_TargetSelectionAndBlink_FaerieX = [3]u8{ 0x8c, 0x8c, 0x1c };
+    const ja = base_rom.isJapanese();
+    const at_x: u8 = if (ja) 0x88 else 0x8c;
+    const kCopyFile_TargetSelectionAndBlink_FaerieX = [3]u8{ at_x, at_x, 0x1c };
     const kCopyFile_TargetSelectionAndBlink_FaerieY = [3]u8{ 0x67, 0x7f, 0xbf };
     const kCopyFile_TargetSelectionAndBlink_Dst = [2]u16{ 0x38, 0x60 };
     const kCopyFile_TargetSelectionAndBlink_Tab1 = [3]u16{ 0x18e7, 0x18e8, 0x18e9 };
-    @memcpy(
+    if (ja) {
+        jaNoStripes();
+        jaText(10, 17, &words("どこに?"));
+    } else @memcpy(
         @as([*]u8, @ptrCast(vram_upload_data))[0..133],
         &kCopyFile_TargetSelectionAndBlink_Tab0,
     );
@@ -961,6 +1059,11 @@ pub export fn CopyFile_TargetSelectionAndBlink() callconv(.c) void { // 8cd27b
     for (0..3) |k| {
         if (k * 2 == selectfile_R20.*)
             continue;
+        if (ja) {
+            jaFile(kJaTargetRow[j], 19, k);
+            j += 1;
+            continue;
+        }
 
         var dst = vram_upload_data + kCopyFile_TargetSelectionAndBlink_Dst[j] / 2;
         j += 1;
@@ -969,10 +1072,7 @@ pub export fn CopyFile_TargetSelectionAndBlink() callconv(.c) void { // 8cd27b
         dst[10] = t +% 0x10;
         dst += 2;
         if (selectfile_arr1[k] != 0) {
-            var name = sram() + 0x500 * k + kSrmOffs_Name;
-            for (0..6) |_| {
-                const v = readWord(name) +% 0x1800;
-                name += 2;
+            for (usNameTiles(sram() + 0x500 * k)) |v| {
                 dst[0] = v;
                 dst[10] = v +% 0x10;
                 dst += 1;
@@ -980,7 +1080,7 @@ pub export fn CopyFile_TargetSelectionAndBlink() callconv(.c) void { // 8cd27b
         }
     }
 
-    vram_upload_offset.* = 132;
+    if (!ja) vram_upload_offset.* = 132;
 
     FileSelect_DrawFairy(
         kCopyFile_TargetSelectionAndBlink_FaerieX[selectfile_R16.*],
@@ -1009,11 +1109,15 @@ pub export fn CopyFile_TargetSelectionAndBlink() callconv(.c) void { // 8cd27b
             return;
         }
         selectfile_R18.* = selectfile_arr2[selectfile_R16.*];
-        @memcpy(
+        if (ja) {
+            jaClear(kJaTargetRow[selectfile_R16.* ^ 1], 19, 2 + kJaNameCols);
+            jaText(kJaConfirmRow, kMenuCol, &words("コピー"));
+            jaText(kJaConfirmRow, kMenuCol + 7, &words("OK"));
+        } else @memcpy(
             @as([*]u8, @ptrCast(vram_upload_data + 26))[0..49],
             &kCopyFile_TargetSelectionAndBlink_Tab2,
         );
-        if (selectfile_R16.* == 0) {
+        if (!ja and selectfile_R16.* == 0) {
             const dst = vram_upload_data;
             dst[26] = 0x1462;
             dst[29] = 0x3462;
@@ -1118,10 +1222,12 @@ const kKILLFile_ChooseTarget_Tab2 = [101]u8{
 pub export fn KILLFile_ChooseTarget() callconv(.c) void { // 8cd4ba
     const kKILLFile_ChooseTarget_FaerieX = [4]u8{ 36, 36, 36, 28 };
     const kKILLFile_ChooseTarget_FaerieY = [4]u8{ 103, 127, 151, 191 };
-    @memcpy(@as([*]u8, @ptrCast(vram_upload_data))[0..253], &kKILLFile_ChooseTarget_Tab);
+    const ja = base_rom.isJapanese();
+    if (ja) jaNoStripes() else @memcpy(@as([*]u8, @ptrCast(vram_upload_data))[0..253], &kKILLFile_ChooseTarget_Tab);
     for (0..3) |k| {
-        if (selectfile_arr1[k] != 0)
-            SelectFile_Func17(@intCast(k));
+        if (ja) jaFile(kJaKillRow[k], 7, k);
+        if (selectfile_arr1[k] == 0) continue;
+        if (ja) jaHearts(kJaKillRow[k], 16, k) else SelectFile_Func17(@intCast(k));
     }
 
     FileSelect_DrawFairy(
@@ -1160,9 +1266,14 @@ pub export fn KILLFile_ChooseTarget() callconv(.c) void { // 8cd4ba
             return;
         }
 
-        @memcpy(@as([*]u8, @ptrCast(vram_upload_data))[0..101], &kKILLFile_ChooseTarget_Tab2);
+        if (ja) {
+            for (kJaKillRow, 0..) |row, i| {
+                if (i != selectfile_R16.*) jaClear(row, 7, 19);
+            }
+            jaText(kJaConfirmRow, kMenuCol, &words("KILL OK"));
+        } else @memcpy(@as([*]u8, @ptrCast(vram_upload_data))[0..101], &kKILLFile_ChooseTarget_Tab2);
         submodule_index.* +%= 1;
-        if (selectfile_R16.* != 2) {
+        if (!ja and selectfile_R16.* != 2) {
             const dst = vram_upload_data + @as(usize, selectfile_R16.*) * 6;
             dst[0] = 0x6762;
             dst[3] = 0x8762;
@@ -1194,8 +1305,9 @@ pub export fn NameFile_EraseSave() callconv(.c) void { // 8cd89c
     selectfile_var5.* = 0;
     selectfile_arr2[0] = 0;
     selectfile_var6.* = 0;
-    selectfile_var7.* = 0x83;
-    selectfile_var8.* = 0x1f0;
+    const ja = base_rom.isJapanese();
+    selectfile_var7.* = if (ja) kJaNameLineY else 0x83;
+    selectfile_var8.* = if (ja) kJaNameScroll else 0x1f0;
     BG3HOFS_copy2.* = 0;
     const offs: usize = @as(usize, selectfile_R16.*) * 0x500;
     attract_legend_ctr.* = @intCast(offs);
@@ -1221,11 +1333,10 @@ const kNamePlayer_Tab3 = [128]i8{
     0x59, 0x59, 0x5a, 0x44, 0x59, 0x6f, 0x6f, 0x59, 0x59, 0x59, 0x59, 0x59, 0x59, 0x59, 0x59, 0x5a,
 };
 
-/// The name screen's middle page is the US font's small letters, its own l
-/// and i among them, and the marks under them.
-fn isSmallLetter(t: i8) bool {
-    return (t >= 0x1a and t < 0x34) or t == 0x60;
-}
+/// The Japanese name screen's first row, and its first letter under the line
+/// down the middle.
+const kJaNameLineY = 0x3e;
+const kJaNameScroll = 0x19c;
 
 const kSramInit_Normal = [60]u8{
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0,    0, 0, 0,    0,    0, 0,
@@ -1241,6 +1352,8 @@ pub export fn NameFile_DoTheNaming() callconv(.c) void { // 8cda4d
         0x1f0, 0,     0x10,  0x20,  0x30,  0x40,  0x50,  0x60,  0x70,  0x80,  0x90,  0xa0,  0xb0,  0xc0,  0xd0,  0xe0,
         0xf0,  0x100, 0x110, 0x120, 0x130, 0x140, 0x150, 0x160, 0x170, 0x180, 0x190, 0x1a0, 0x1b0, 0x1c0, 0x1d0, 0x1e0,
     };
+    const ja = base_rom.isJapanese();
+    const scroll_to: u16 = if (ja) (kJaNameScroll + @as(u16, selectfile_var3.*) * 16) & 0x1ff else @bitCast(kNamePlayer_Tab0[selectfile_var3.*]);
     while (true) {
         var j: i32 = selectfile_var9.*;
         if (j == 0) {
@@ -1250,7 +1363,7 @@ pub export fn NameFile_DoTheNaming() callconv(.c) void { // 8cda4d
         if (j != 0x31)
             selectfile_var9.* +%= 4;
         j -= 1;
-        if (kNamePlayer_Tab0[selectfile_var3.*] == @as(i16, @bitCast(selectfile_var8.*))) {
+        if (scroll_to == selectfile_var8.*) {
             selectfile_var9.* = if (joypad1H_last.* & 3 != 0) 0x30 else 0;
             NameFile_CheckForScrollInputX();
             continue;
@@ -1268,7 +1381,8 @@ pub export fn NameFile_DoTheNaming() callconv(.c) void { // 8cda4d
             NameFile_CheckForScrollInputY();
             break;
         }
-        const diff = selectfile_var7.* -% kNamePlayer_Tab2[selectfile_var5.*];
+        const line_y = if (ja) kJaNameLineY + selectfile_var5.* * 16 else kNamePlayer_Tab2[selectfile_var5.*];
+        const diff = selectfile_var7.* -% line_y;
         if (diff != 0) {
             selectfile_var7.* = if (sign8(diff)) selectfile_var7.* +% 2 else selectfile_var7.* -% 2;
             break;
@@ -1282,7 +1396,10 @@ pub export fn NameFile_DoTheNaming() callconv(.c) void { // 8cda4d
         SetOamPlain(oam, @truncate(0x18 + i * 8), selectfile_var7.*, 0x2e, 0x3c, 0);
         oam += 1;
     }
-    SetOamPlain(oam, @bitCast(kNamePlayer_X[selectfile_var4.*]), 0x58, 0x29, 0xc, 0);
+    if (ja)
+        SetOamPlain(oam, 0xa8 + selectfile_var4.* * 16, 0x14, 0x29, 0xc, 0)
+    else
+        SetOamPlain(oam, @bitCast(kNamePlayer_X[selectfile_var4.*]), 0x58, 0x29, 0xc, 0);
 
     if ((selectfile_var9.* | selectfile_var11.*) != 0)
         return;
@@ -1292,10 +1409,9 @@ pub export fn NameFile_DoTheNaming() callconv(.c) void { // 8cda4d
             return;
 
         sound_effect_1.* = 0x2b;
-        var t = kNamePlayer_Tab3[@as(usize, selectfile_var3.*) + @as(usize, selectfile_var5.*) * 0x20];
-        // The Japanese font has no small letters, so there their places are
-        // empty (asset_japanese.zig's menuScreen).
-        if (base_rom.isJapanese() and isSmallLetter(t)) t = 0x59;
+        const pressed_end = ja and jaNameLetter();
+        if (ja and !pressed_end) return;
+        const t = if (pressed_end) 0x6f else kNamePlayer_Tab3[@as(usize, selectfile_var3.*) + @as(usize, selectfile_var5.*) * 0x20];
         if (t == 0x5a) {
             if (selectfile_var4.* == 0)
                 selectfile_var4.* = 5
@@ -1353,6 +1469,37 @@ pub export fn NameFile_DoTheNaming() callconv(.c) void { // 8cda4d
     sound_effect_1.* = 0x2c;
 }
 
+/// Puts the letter under the lines in the name, or moves along it. True when
+/// it was the end.
+fn jaNameLetter() bool {
+    const g = japanese.kNameGrid[selectfile_var5.*][selectfile_var3.*];
+    const at = selectfile_var4;
+    const last = player_name.kJapaneseLetters - 1;
+    if (g == comptime words("。")[0]) return true;
+    if (g == comptime words("◀")[0]) {
+        at.* = (at.* -% 1) & last;
+        return false;
+    }
+    if (g != comptime words("▶")[0]) {
+        const l = jaLetter(g);
+        const name = sram() + attract_legend_ctr.* + kSrmOffs_Name;
+        writeWord(name + @as(usize, at.*) * 2, l.word());
+        jaPut(3, 21 + @as(usize, at.*) * 2, g);
+    }
+    at.* = (at.* + 1) & last;
+    return false;
+}
+
+/// What a glyph on the name screen is kept as: the US letter it is, when it
+/// is one, so the US font can show it.
+fn jaLetter(g: u8) player_name.Letter {
+    const kA = comptime words("A")[0];
+    if (g == japanese.kSheetBlank) return .of(player_name.kBlank);
+    if (g >= kA and g < kA + 26) return .{ .us = g - kA };
+    if (g == comptime words("ー")[0]) return .{ .us = 0x40 };
+    return .{ .kana = g };
+}
+
 pub export fn NameFile_CheckForScrollInputX() callconv(.c) void { // 8cdc8c
     const kNameFile_CheckForScrollInputX_Add = [2]u16{ 1, 0xff };
     const kNameFile_CheckForScrollInputX_Cmp = [2]i16{ 0x20, 0xff };
@@ -1370,12 +1517,13 @@ pub export fn NameFile_CheckForScrollInputX() callconv(.c) void { // 8cdc8c
 
 pub export fn NameFile_CheckForScrollInputY() callconv(.c) void { // 8cdcbf
     const kNameFile_CheckForScrollInputY_Add = [2]i8{ 1, -1 };
-    const kNameFile_CheckForScrollInputY_Cmp = [2]i8{ 4, -1 };
-    const kNameFile_CheckForScrollInputY_Set = [2]i8{ 0, 3 };
+    const rows: i8 = if (base_rom.isJapanese()) japanese.kNameGrid.len else 4;
+    const kNameFile_CheckForScrollInputY_Cmp = [2]i8{ rows, -1 };
+    const kNameFile_CheckForScrollInputY_Set = [2]i8{ 0, rows - 1 };
 
     var a = joypad1H_last.* & 0xc;
     if (a != 0) {
-        if ((@as(u32, a) * 2 | selectfile_var5.*) == 0x10 or (@as(u32, a) * 4 | selectfile_var5.*) == 0x13) {
+        if ((@as(u32, a) * 2 | selectfile_var5.*) == 0x10 or (@as(u32, a) * 4 | selectfile_var5.*) == 0x10 + @as(u32, @intCast(rows - 1))) {
             selectfile_arr2[1] = a;
             return;
         }
