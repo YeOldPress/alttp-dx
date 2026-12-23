@@ -865,9 +865,10 @@ pub export fn TransferFontToVRAM() callconv(.c) void {
     @memcpy(dst[0 .. 0x800 * 2], blk.ptr.?[0 .. 0x800 * 2]);
 }
 
-/// The font the credits are written in. The Japanese game's are written in
-/// tiles of its own font's sheet, twice as long as the US one.
-pub fn transferCreditsFont() void {
+/// The font the credits and the file select are written in. The Japanese
+/// game's are written in tiles of its own font's sheet, twice as long as the
+/// US one.
+pub fn transferTileFont() void {
     if (!base_rom.isJapanese()) return TransferFontToVRAM();
     const font = util.FindIndexInMemblk(kDialogueFont(0), 0);
     const dst: [*]u8 = @ptrCast(g_zenv.vram.? + 0x7000);
@@ -2309,7 +2310,7 @@ test "snes_divide returns 0xffff on a zero divisor" {
 
 test "Decompress handles each of the five command forms" {
     const src = [_]u8{
-        0x02, 'A',  'B',  'C', // literal run of 3
+        0x02, 'A', 'B', 'C', // literal run of 3
         0x21, 0x55, // fill 2 with 0x55
         0x41, 0x10, 0x20, // alternating lo/hi, 2 bytes
         0x61, 0x07, // incrementing run of 2

@@ -19,6 +19,7 @@ const rando_font = @import("rando/alttpr_font.zig");
 const main_mod = @import("main.zig");
 const util = @import("util.zig");
 const japanese = @import("asset_japanese.zig");
+const player_name = @import("player_name.zig");
 const base_rom = @import("base_rom.zig");
 const tables = @import("messaging_tables.zig");
 const load_gfx = @import("load_gfx.zig");
@@ -2644,6 +2645,17 @@ pub export fn Text_LoadCharacterBuffer() callconv(.c) void {
 pub export fn Text_WritePlayerName(p: [*]u8) callconv(.c) [*]u8 {
     const slot: u8 = @truncate(srm_var1().*);
     const offs: usize = @intCast((@as(i32, slot >> 1) - 1) * 0x500);
+    // Kana as they are in Japanese, and spelled out for any other font.
+    var letters: [player_name.kLetters]player_name.Letter = undefined;
+    const name = player_name.read(g_zenv.sram.? + offs, &letters);
+    if (player_name.hasKana(name)) {
+        if (!textIsJapanese()) return p + player_name.usLetters(name, p[0..player_name.kLetters]).len;
+        for (name, p[0..name.len]) |l, *ch| ch.* = switch (l) {
+            .us => |c| japanese.fromUsLetter(Text_FilterPlayerNameCharacters(c)),
+            .kana => |g| g,
+        };
+        return p + name.len;
+    }
     var i: usize = 0;
     while (i < 6) : (i += 1) {
         const pp = g_zenv.sram.? + 0x3d9 + offs + i * 2;

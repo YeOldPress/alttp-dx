@@ -305,7 +305,7 @@ pub export fn Credits_LoadScene_Overworld_PrepGFX() callconv(.c) void {
     vars.hud_palette.* = 1;
     load_gfx.Palette_Load_HUD();
     if (vars.submodule_index.* == 0)
-        load_gfx.transferCreditsFont();
+        load_gfx.transferTileFont();
     load_gfx.Overworld_LoadPalettesInner();
     Overworld_SetFixedColAndScroll();
     if (loPtr(vars.overworld_screen_index).* >= 128)
@@ -2506,7 +2506,7 @@ pub export fn Credits_HandleCameraScrollControl() callconv(.c) void {
 pub export fn EndSequence_32() callconv(.c) void {
     load_gfx.EnableForceBlank();
     load_gfx.EraseTileMaps_triforce();
-    load_gfx.transferCreditsFont();
+    load_gfx.transferTileFont();
     Credits_LoadCoolBackground();
     Credits_InitializePolyhedral();
     vars.INIDISP_copy.* = 128;

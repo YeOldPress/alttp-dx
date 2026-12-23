@@ -470,8 +470,12 @@ or the Japanese one, and exporting files to edit needs the US one.
 
 With only the Japanese ROM, the whole game is that one's: its title, its art,
 its script in kana and kanji, its maps where they differ, and Japanese item
-names. The port's own menus are in English, and so is the name screen, which
-has capitals, digits and marks but no kana yet.
+names. So are the file select and the name screen, with hiragana, katakana and
+capitals, and room for four letters as in the original. The port's own menus
+are in English.
+
+Saves work with either ROM. With the US one, a name in kana is spelled out, so
+リンク is Rinku.
 
 With both, build from the US ROM and add Japanese with `--languages ja`. Then
 only the dialogue changes, as with any other language.

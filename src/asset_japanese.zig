@@ -18,6 +18,7 @@ const std = @import("std");
 const rom_mod = @import("rom.zig");
 const us = @import("asset_text_tables.zig");
 const build_mod = @import("asset_build.zig");
+const player_name = @import("player_name.zig");
 
 const Rom = rom_mod.Rom;
 
@@ -416,6 +417,16 @@ fn menuGlyph(c: u8) u8 {
     };
 }
 
+/// The glyph for a letter of a file's name on the game's own screens
+/// (fontSheet).
+pub fn nameGlyph(l: player_name.Letter) u8 {
+    const g = switch (l) {
+        .us => |c| menuGlyph(c),
+        .kana => |k| k,
+    };
+    return if (g == kSpace) kSheetBlank else g;
+}
+
 /// How many letters have a width, as in the US font.
 const kMenuWidths = 99;
 const kMenuTiles = 256;
@@ -440,16 +451,45 @@ pub fn menuFont(alloc: std.mem.Allocator, rom: Rom, font: []const u8) ![]u8 {
             if (pixel(font, g, x, y) != 0) w.* = @intCast(x + 1);
         };
     }
-    const words = itemText(rom);
-    return build_mod.packArrays(alloc, &.{ &tiles, &widths, std.mem.asBytes(&words) });
+    const item_text = itemText(rom);
+    return build_mod.packArrays(alloc, &.{ &tiles, &widths, std.mem.asBytes(&item_text) });
 }
 
 /// The whole first page as the Japanese game has it in video memory, which
-/// its credits are written in: sixteen letters across, each over its bottom
-/// half.
+/// its credits and its file select are written in: sixteen letters across,
+/// each over its bottom half. A tile is eight wide and a letter eleven, so it
+/// has the eight after the first, which is only ever outline or empty.
 pub fn fontSheet(font: []const u8, out: *[512 * 16]u8) void {
-    for (0..512) |t|
-        out[t * 16 ..][0..16].* = halfTile(font, (t >> 5) * 16 + (t & 15), t >> 4 & 1).*;
+    @memset(out, 0);
+    for (0..512) |t| {
+        const g = (t >> 5) * 16 + (t & 15);
+        if (g == kSheetBlank) continue;
+        for (0..8) |y| for (0..8) |x| {
+            const v = pixel(font, g, x + 1, y + (t >> 4 & 1) * 8);
+            const bit = @as(u8, 0x80) >> @intCast(x);
+            if (v & 1 != 0) out[t * 16 + y * 2] |= bit;
+            if (v & 2 != 0) out[t * 16 + y * 2 + 1] |= bit;
+        };
+    }
+}
+
+/// The glyph the sheet leaves empty, which the game's screens have where
+/// there's no letter.
+pub const kSheetBlank: u8 = 0xcc;
+
+/// The glyphs of some words, for the port's own screens. They have to be in
+/// the font's first page.
+pub inline fn words(comptime s: []const u8) [std.unicode.utf8CountCodepoints(s) catch unreachable]u8 {
+    return comptime blk: {
+        @setEvalBranchQuota(200000);
+        var out: [std.unicode.utf8CountCodepoints(s) catch unreachable]u8 = undefined;
+        var it = std.unicode.Utf8View.initComptime(s).iterator();
+        for (&out) |*g| {
+            const ch = it.nextCodepointSlice().?;
+            g.* = if (std.mem.eql(u8, ch, " ")) kSheetBlank else @intCast(glyphNamed(ch).?);
+        }
+        break :blk out;
+    };
 }
 
 /// The item menu's words: tiles, 8 across and 2 down for a name, and 5 by 2
@@ -521,72 +561,49 @@ const Screen = struct {
         for (last) |w| try self.word(w);
     }
 
-    /// A line of text, its top halves and then its bottoms.
-    fn text(self: *Screen, at: u16, line: []const u8) !void {
+    /// A line of text, its top halves and then its bottoms, with an empty
+    /// place between letters if `apart`.
+    fn text(self: *Screen, at: u16, line: []const u8, apart: bool) !void {
+        const step: usize = if (apart) 2 else 1;
+        const tiles = (line.len - 1) * step + 1;
         for ([2]u16{ 0, 16 }) |half| {
-            try self.header(at + half * 2, .across, line.len);
-            for (line) |ch| {
-                const c: u16 = if (ch == ' ') 0x59 else for (us.kAlphabet, 0..) |name, i| {
-                    if (name.len == 1 and name[0] == ch) break @intCast(i);
-                } else unreachable;
-                try self.word(0x1800 | (c >> 4) * 32 + (c & 15) + half);
+            try self.header(at + half * 2, .across, tiles);
+            for (0..tiles) |i| {
+                const g = if (i % step == 0) line[i / step] else kSheetBlank;
+                try self.word(kTextColor | player_name.tile(g) + half);
             }
         }
     }
 };
 
-/// kBgTilemap_1 to kBgTilemap_4: the screens the file select is drawn on.
-/// The Japanese game's are arranged another way, so these are the US one's
-/// arrangement. Its name screen offers small letters too, which this font
-/// hasn't got, so that page is left empty but for what's under them.
-pub fn menuScreen(alloc: std.mem.Allocator, index: usize) ![]u8 {
+/// The colors the file select's words are in.
+pub const kTextColor: u16 = 0x1800;
+
+/// The Japanese game's own name screen, which goes to video memory the way
+/// the US one does.
+const kNameScreen: u32 = 0x8ce415;
+
+/// kBgTilemap_1 to kBgTilemap_4: the screens the file select is drawn on. The
+/// name screen is the Japanese game's. The other three are arranged as the US
+/// ones are, whose code draws on them, with the Japanese game's words.
+pub fn menuScreen(alloc: std.mem.Allocator, rom: Rom, index: usize) ![]u8 {
     var s = Screen{ .alloc = alloc };
     errdefer s.out.deinit(alloc);
     switch (index) {
-        1 => {
-            // The sign at the top.
-            for ([_]u16{ 0x10a4, 0x10c4 }) |at| try s.fill(at, .fill, 0x147f, 22);
-            try s.border(0x1082, .across, 26, &.{0x1589}, .{ 0x158b, 0x158b }, &.{0x5589});
-            for ([_]u16{ 0x10a2, 0x10c2 }) |at| {
-                try s.border(at, .across, 2, &.{ 0x1599, 0x159a }, @splat(0), &.{});
-                try s.border(at + 24, .across, 2, &.{ 0x559a, 0x5599 }, @splat(0), &.{});
-            }
-            try s.border(0x10e2, .across, 26, &.{0x159d}, .{ 0x159b, 0x159b }, &.{0x559d});
-            // The name's box, on top of the letters'.
-            for (0..4) |i| try s.fill(@intCast(0x1163 + i * 32), .fill, 0x147f, 13);
-            for (0..10) |i| try s.fill(@intCast(0x11e3 + i * 32), .fill, 0x147f, 26);
-            try s.border(0x1142, .across, 15, &.{0x1583}, .{ 0x1585, 0x1585 }, &.{0x1584});
-            try s.fill(0x1162, .fill_down, 0x1586, 14);
-            try s.fill(0x1170, .fill_down, 0x1596, 3);
-            try s.border(0x11c3, .across, 27, &.{}, .{ 0x1585, 0x1585 }, &.{0x1584});
-            try s.fill(0x11fd, .fill_down, 0x1596, 10);
-            try s.border(0x1322, .across, 28, &.{0x1593}, .{ 0x1595, 0x1595 }, &.{0x1594});
-            try s.fill(0x11f0, .fill_down, 0x158d, 10);
-            try s.text(0x60a4, " REGISTER  YOUR  NAME ");
-            try s.text(0x6202, "A B C D E F G H I J");
-            try s.text(0x6242, "K L M N O P Q R S T");
-            try s.text(0x6282, "U V W X Y Z - . ,");
-            try s.text(0x62cc, "< >   END");
-            try s.text(0x6686, "- . ,");
-            try s.text(0x6600 + 18, "0 1 2 3 4");
-            try s.text(0x6640 + 18, "5 6 7 8 9");
-            try s.text(0x6680 + 18, "! ? ( )");
-            try s.text(0x66c4, "< >   END     < >   END");
-        },
+        1 => try nameScreen(&s, rom),
         2 => {
-            try s.text(0x6065, "PLAYER  SELECT");
-            try s.text(0x62c6, "COPY  PLAYER");
-            try s.text(0x6306, "ERASE PLAYER");
+            try s.text(0x6065, &words("PLAYER SELECT"), false);
+            try s.text(0x62c6, &words("コピーモード"), true);
+            try s.text(0x6306, &words("KILLモード"), true);
         },
         3 => {
-            try s.text(0x6065, "COPY  PLAYER");
-            try s.text(0x6306, "QUIT");
+            try s.text(0x6065, &words("コピーモード"), true);
+            try s.text(0x6306, &words("やっぱり やめる"), true);
         },
         4 => {
-            try s.text(0x6065, "ERASE PLAYER");
-            try s.text(0x6104, "WHICH PLAYER DO YOU WANT");
-            try s.text(0x6144, "TO ERASE ?");
-            try s.text(0x6306, "QUIT");
+            try s.text(0x6065, &words("KILLモード"), true);
+            try s.text(0x6103, &words("どのデータを けしますか?"), true);
+            try s.text(0x6306, &words("やっぱり やめる"), true);
         },
         else => unreachable,
     }
@@ -594,15 +611,58 @@ pub fn menuScreen(alloc: std.mem.Allocator, index: usize) ![]u8 {
     return s.out.toOwnedSlice(alloc);
 }
 
+/// The name screen out of the ROM: its words as they are, and its frames with
+/// their pieces where menuTiles puts them.
+fn nameScreen(s: *Screen, rom: Rom) !void {
+    // The Japanese game has cleared the letters' box before it gets here,
+    // where the port has papered the whole screen.
+    for (0..20) |i| try s.fill(@intCast(0x10e3 + i * 32), .fill, 0x147f, 26);
+    var p = kNameScreen;
+    while (rom.getByte(p) & 0x80 == 0) {
+        const frame = rom.getByte(p) < 0x60;
+        const same = rom.getByte(p + 2) & 0x40 != 0;
+        const len = ((@as(u32, rom.getByte(p + 2)) & 0x3f) << 8 | rom.getByte(p + 3)) + 1;
+        for (0..4) |_| {
+            try s.out.append(s.alloc, rom.getByte(p));
+            p += 1;
+        }
+        for (0..if (same) 1 else len / 2) |_| {
+            const w = rom.getWord(p);
+            try s.word(if (frame) framePiece(w) orelse return error.BadScreen else kTextColor | (w & 0x3ff));
+            p += 2;
+        }
+        if (p > kNameScreen + 0x2000) return error.BadScreen;
+    }
+}
+
+/// A tile of the Japanese game's frames where the port has it: in the colors
+/// and the half of video memory the US ones are in.
+fn framePiece(w: u16) ?u16 {
+    const t = w & 0x3ff;
+    if (t == 0x7f) return 0x147f;
+    if (t < 0x80 or t >= 0xc0) return null;
+    for (kMenuPieces) |m| {
+        if (m.from != @as(u8, @intCast(t - 0x80))) continue;
+        const flips = @as(u16, @intFromBool(m.flip_x)) << 14 | @as(u16, @intFromBool(m.flip_y)) << 15;
+        return 0x1580 | (w & 0xc000 ^ flips) | m.at;
+    }
+    return null;
+}
+
 /// The background sheet the file select's frames are in.
-pub const kMenuSheet = 57;
-const kSheetTile = 24;
+const kMenuSheet = 57;
 
 /// Where the menus' code wants each piece of their frames, by its place in
 /// the US game's sheet, and which of the Japanese game's pieces goes there:
 /// the ones around its own name screen. Null is an empty one.
 const kMenuPieces = blk: {
     const Piece = struct { at: u8, from: ?u8, flip_x: bool = false, flip_y: bool = false };
+    // The name screen's title, which is where some of those go, in places
+    // the US pieces leave free. The last row is no good, as animated tiles
+    // are loaded over it.
+    const spare = [16]u8{ 0x07, 0x08, 0x0e, 0x0f, 0x10, 0x17, 0x18, 0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x27, 0x28, 0x2e };
+    var title: [16]Piece = undefined;
+    for (&title, spare, 0..) |*t, at, i| t.* = .{ .at = at, .from = (if (i < 8) 0x06 else 0x16 - 8) + i };
     break :blk [_]Piece{
         // The wall behind them.
         .{ .at = 0x01, .from = 0x10 },
@@ -636,39 +696,46 @@ const kMenuPieces = blk: {
         .{ .at = 0x1c, .from = 0x01, .flip_y = true },
         .{ .at = 0x2b, .from = 0x10 },
         .{ .at = 0x2c, .from = 0x10 },
-    };
+    } ++ title;
 };
 
-/// kMenuSheet with its pieces where the menus look for them, stored the way
-/// the game's decompressor takes it. `sheet` is the ROM's, decompressed.
-pub fn menuSheet(alloc: std.mem.Allocator, sheet: []const u8) ![]u8 {
-    if (sheet.len != 64 * kSheetTile) return error.BadSheet;
-    var out: [64 * kSheetTile]u8 = sheet[0 .. 64 * kSheetTile].*;
+/// The naming screen's letters, ten rows of thirty two, which go by under the
+/// line down its middle two tiles at a time. ◀ and ▶ move along the name and
+/// 。 is the end of it.
+pub const kNameGrid: [10][32]u8 = blk: {
+    const rows = [10][]const u8{
+        "あいうえお  がぎぐげご アイウエオ  ガギグゲゴ ABCD  ",
+        "かきくけこ  ざじずぜぞ カキクケコ  ザジズゼゾ EFGH  ",
+        "さしすせそ  だぢづでど サシスセソ  ダヂヅデド IJKL  ",
+        "たちつてと  ばびぶべぼ タチツテト  バビブベボ MNOP  ",
+        "なにぬねの  ぱぴぷぺぽ ナニヌネノ  パピプペポ QRST  ",
+        "はひふへほ  ぁぃぅぇぉ ハヒフヘホ  ァィゥェォ UVWX  ",
+        "まみむめも  ゃゅょ っ マミムメモ  ャュョ ッ YZー～  ",
+        "や ゆ よ        ヤ ユ ヨ              ",
+        "らりるれろ  ◀▶。。  ラリルレロ        ◀▶。。  ",
+        "わをん ー        ワヲン ー              ",
+    };
+    var grid: [10][32]u8 = undefined;
+    for (&grid, rows) |*g, r| g.* = words(r);
+    break :blk grid;
+};
+
+/// Moves kMenuSheet's pieces, in video memory, to where the menus look for
+/// them. Only for the menus: the story at the start has its dots in it too.
+pub fn menuTiles(tiles: *[64 * 16]u16) void {
+    const sheet = tiles.*;
     for (kMenuPieces) |p| {
-        const to = out[@as(usize, p.at) * kSheetTile ..][0..kSheetTile];
+        const to = tiles[@as(usize, p.at) * 16 ..][0..16];
         const from = sheet[@as(usize, p.from orelse {
             @memset(to, 0);
             continue;
-        }) * kSheetTile ..][0..kSheetTile];
-        // A row is two bytes of the first sixteen and one of the last eight.
-        for (0..8) |y| {
-            const r = if (p.flip_y) 7 - y else y;
-            for ([3][2]usize{ .{ y * 2, r * 2 }, .{ y * 2 + 1, r * 2 + 1 }, .{ 16 + y, 16 + r } }) |b|
-                to[b[0]] = if (p.flip_x) @bitReverse(from[b[1]]) else from[b[1]];
+        }) * 16 ..][0..16];
+        // Eight rows of two of the color's bits, and then of the other two.
+        for (to, 0..) |*w, i| {
+            const r = from[if (p.flip_y) i ^ 7 else i];
+            w.* = if (p.flip_x) @byteSwap(@bitReverse(r)) else r;
         }
     }
-    // Runs of bytes to copy as they are, up to 1024 to a run.
-    var packed_: std.ArrayList(u8) = .empty;
-    errdefer packed_.deinit(alloc);
-    var i: usize = 0;
-    while (i < out.len) {
-        const n = @min(out.len - i, 1024);
-        try packed_.appendSlice(alloc, &.{ 0xe0 | @as(u8, @intCast(n - 1 >> 8)), @truncate(n - 1) });
-        try packed_.appendSlice(alloc, out[i..][0..n]);
-        i += n;
-    }
-    try packed_.append(alloc, 0xff);
-    return packed_.toOwnedSlice(alloc);
 }
 
 // font_ja.png: the two pages one over the other, 32 glyphs across, each in
@@ -818,7 +885,7 @@ test "the file select's frames are where the US game has them" {
     for (2..5) |i| {
         const theirs = try build_mod.buildBgTilemap(alloc, rom, i);
         defer alloc.free(theirs);
-        const ours = try menuScreen(alloc, i);
+        const ours = try menuScreen(alloc, rom, i);
         defer alloc.free(ours);
         for (drawnScreen(theirs), drawnScreen(ours), 0..) |t, o, at| {
             // The frames are on a layer of their own, the words on another.
@@ -845,18 +912,40 @@ test "the overworld's tiles keep their US numbers" {
     for ([_]u16{ 0x23f, 0x393, 0x398, 0x885, 0x892, 0x894 }) |t| try testing.expectEqual(null, jaTile(t));
 }
 
-test "the menus' frames unpack to the sheet they were made from" {
-    const alloc = testing.allocator;
-    var sheet: [64 * kSheetTile]u8 = undefined;
-    for (&sheet, 0..) |*b, i| b.* = @truncate(i * 7 + (i >> 5));
-    const packed_sheet = try menuSheet(alloc, &sheet);
-    defer alloc.free(packed_sheet);
-    var bank: [0x8000]u8 = @splat(0);
-    @memcpy(bank[0..packed_sheet.len], packed_sheet);
-    const back = try rom_mod.decomp(alloc, .{ .bytes = &bank, .language = null, .alloc = alloc }, 0x808000, false);
-    defer alloc.free(back.data);
-    try testing.expectEqual(sheet.len, back.data.len);
+test "the menus' pieces go where the menus look for them" {
+    var tiles: [64 * 16]u16 = undefined;
+    for (&tiles, 0..) |*w, i| w.* = @truncate(i * 0x1357);
+    const sheet = tiles;
+    menuTiles(&tiles);
     // A piece no menu asks for is as it was, and the wall is the wall's.
-    try testing.expectEqualSlices(u8, sheet[0x30 * kSheetTile ..][0..kSheetTile], back.data[0x30 * kSheetTile ..][0..kSheetTile]);
-    try testing.expectEqualSlices(u8, sheet[0x10 * kSheetTile ..][0..kSheetTile], back.data[0x01 * kSheetTile ..][0..kSheetTile]);
+    try testing.expectEqualSlices(u16, sheet[0x30 * 16 ..][0..16], tiles[0x30 * 16 ..][0..16]);
+    try testing.expectEqualSlices(u16, sheet[0x10 * 16 ..][0..16], tiles[0x01 * 16 ..][0..16]);
+    // 0x13 is 0x05 turned both ways: its first row's the last one, and each
+    // row's first pixel, the top bit of both bytes, the last.
+    const from = sheet[0x05 * 16 ..][0..16];
+    const to = tiles[0x13 * 16 ..][0..16];
+    for ([_]usize{ 0, 8 }) |half| for (0..8) |y| for (0..8) |x| for ([_]usize{ 0, 8 }) |byte|
+        try testing.expectEqual(from[half + y] >> @intCast(byte + x) & 1, to[half + 7 - y] >> @intCast(byte + 7 - x) & 1);
+}
+
+test "the naming screen's letters are the ones the Japanese game has there" {
+    const alloc = testing.allocator;
+    const fileio = @import("fileio.zig");
+    const path = "Zelda no Densetsu - Kamigami no Triforce (Japan).sfc";
+    if (!fileio.exists(path)) return error.SkipZigTest;
+    var rom = try Rom.load(alloc, path);
+    defer rom.deinit();
+    for (kNameGrid, 0..) |row, y| for (row, 0..) |g, x|
+        try testing.expectEqual(rom.getByte(0x8cd7df + @as(u32, @intCast(y * 32 + x))), g);
+    // And each is drawn where the cursor finds it.
+    const screen = try menuScreen(alloc, rom, 1);
+    defer alloc.free(screen);
+    const vram = drawnScreen(screen);
+    for (kNameGrid, 0..) |row, y| for (row, 0..) |g, x| {
+        if (g == kSheetBlank or g == kSheetBlank + 1) continue;
+        const col = (3 + x * 2) & 63;
+        const at = (7 + y * 2) * 32 + (col & 31) + (col >> 5) * 0x400;
+        try testing.expectEqual(player_name.tile(g), vram[at] & 0x3ff);
+        try testing.expectEqual(player_name.tile(g) + 16, vram[at + 32] & 0x3ff);
+    };
 }
