@@ -13,6 +13,8 @@ const util = @import("util.zig");
 const main_mod = @import("main.zig");
 const features = @import("features.zig");
 const tables = @import("load_gfx_tables.zig");
+const base_rom = @import("base_rom.zig");
+const japanese = @import("asset_japanese.zig");
 const rando_fx = @import("rando/functionality.zig");
 
 const MemBlk = util.MemBlk;
@@ -258,6 +260,24 @@ fn DecompAndUpload2bpp(vram_ptr: [*]u16, pack: c_int) void {
     _ = Decomp_spr(ram(0x14000), pack);
     const src = ram(0x14000);
     @memcpy(@as([*]u8, @ptrCast(vram_ptr))[0 .. 1024 * 2], src[0 .. 1024 * 2]);
+}
+
+/// Puts the Japanese game's HUD and item menu letters back after a quick save
+/// is loaded, which brings the video memory it was made with: with one made in
+/// the US game, the item menu's words would come out in the wrong letters.
+pub fn reloadHudTilesForJapanese() void {
+    if (!base_rom.isJapanese()) return;
+    // Only in play, in or out of doors, or with the item menu or a message
+    // up: elsewhere there's something else there.
+    const module = vars.main_module_index.*;
+    if (module != 7 and module != 9 and !(module == 14 and (vars.submodule_index.* == 1 or vars.submodule_index.* == 2))) return;
+    // They're unpacked into the game's memory, which is the quick save's now.
+    var kept: [0x1000]u8 = undefined;
+    @memcpy(&kept, ram(0x14000)[0..kept.len]);
+    defer @memcpy(ram(0x14000)[0..kept.len], &kept);
+    DecompAndUpload2bpp(g_zenv.vram.? + 0x7000, 0x6a);
+    DecompAndUpload2bpp(g_zenv.vram.? + 0x7400, 0x6b);
+    DecompAndUpload2bpp(g_zenv.vram.? + 0x7800, 0x69);
 }
 
 pub export fn RecoverPegGFXFromMapping() callconv(.c) void {
@@ -840,9 +860,18 @@ pub export fn Graphics_LoadChrHalfSlot() callconv(.c) void {
 }
 
 pub export fn TransferFontToVRAM() callconv(.c) void {
-    const blk = util.FindIndexInMemblk(kDialogueFont(0), 0);
+    const blk = util.FindIndexInMemblk(base_rom.menuFont(), 0);
     const dst: [*]u8 = @ptrCast(g_zenv.vram.? + 0x7000);
     @memcpy(dst[0 .. 0x800 * 2], blk.ptr.?[0 .. 0x800 * 2]);
+}
+
+/// The font the credits are written in. The Japanese game's are written in
+/// tiles of its own font's sheet, twice as long as the US one.
+pub fn transferCreditsFont() void {
+    if (!base_rom.isJapanese()) return TransferFontToVRAM();
+    const font = util.FindIndexInMemblk(kDialogueFont(0), 0);
+    const dst: [*]u8 = @ptrCast(g_zenv.vram.? + 0x7000);
+    japanese.fontSheet(font.ptr.?[0..font.size], dst[0 .. 512 * 16]);
 }
 
 pub export fn Do3To4High(vram_ptr_in: [*]u16, decomp_addr_in: [*]const u8) callconv(.c) void {
@@ -1131,6 +1160,11 @@ pub export fn AgahnimWarpShadowFilter(k: c_int) callconv(.c) void {
 }
 
 pub export fn Palette_FadeIntroOneStep() callconv(.c) void {
+    // The Japanese title fades in all at once, its sign's colors too.
+    if (base_rom.isJapanese()) {
+        PaletteFilter_RestoreAdditive(0x40, 0xc0);
+        PaletteFilter_RestoreAdditive(0x1c0, 0x1e0);
+    }
     PaletteFilter_RestoreAdditive(0x100, 0x1a0);
     PaletteFilter_RestoreAdditive(0xc0, 0x100);
     loPtr(vars.palette_filter_countdown).* -%= 1;

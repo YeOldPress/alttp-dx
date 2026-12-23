@@ -2,6 +2,7 @@
 const std = @import("std");
 const vars = @import("variables.zig");
 const rtl = @import("zelda_rtl_types.zig");
+const base_rom = @import("base_rom.zig");
 const settings_menu = @import("settings_menu.zig");
 const preview_boot = @import("preview_boot.zig");
 const rando_save = @import("rando/save.zig");
@@ -485,7 +486,16 @@ pub export fn Module_SelectFile_0() callconv(.c) void { // 8ccd9d
     overworld_palette_aux_or_main.* = 0x200;
     palette_main_indoors.* = 6;
     nmi_disable_core_updates.* = 6;
+    // The Japanese game's frames are in colors of its first set, in the third
+    // of its rows; the menus here use the sixth.
+    if (base_rom.isJapanese()) palette_main_indoors.* = 0;
     Palette_Load_DungeonSet();
+    if (base_rom.isJapanese()) {
+        for (0..16) |i| {
+            vars.main_palette_buffer[5 * 16 + i] = vars.main_palette_buffer[2 * 16 + i];
+            vars.aux_palette_buffer[5 * 16 + i] = vars.aux_palette_buffer[2 * 16 + i];
+        }
+    }
     Palette_Load_OWBG3();
     hud_palette.* = 0;
     Palette_Load_HUD();
@@ -1211,6 +1221,12 @@ const kNamePlayer_Tab3 = [128]i8{
     0x59, 0x59, 0x5a, 0x44, 0x59, 0x6f, 0x6f, 0x59, 0x59, 0x59, 0x59, 0x59, 0x59, 0x59, 0x59, 0x5a,
 };
 
+/// The name screen's middle page is the US font's small letters, its own l
+/// and i among them, and the marks under them.
+fn isSmallLetter(t: i8) bool {
+    return (t >= 0x1a and t < 0x34) or t == 0x60;
+}
+
 const kSramInit_Normal = [60]u8{
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0,    0, 0, 0,    0,    0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0,    0, 0, 0,    0,    0, 0,
@@ -1276,7 +1292,10 @@ pub export fn NameFile_DoTheNaming() callconv(.c) void { // 8cda4d
             return;
 
         sound_effect_1.* = 0x2b;
-        const t = kNamePlayer_Tab3[@as(usize, selectfile_var3.*) + @as(usize, selectfile_var5.*) * 0x20];
+        var t = kNamePlayer_Tab3[@as(usize, selectfile_var3.*) + @as(usize, selectfile_var5.*) * 0x20];
+        // The Japanese font has no small letters, so there their places are
+        // empty (asset_japanese.zig's menuScreen).
+        if (base_rom.isJapanese() and isSmallLetter(t)) t = 0x59;
         if (t == 0x5a) {
             if (selectfile_var4.* == 0)
                 selectfile_var4.* = 5

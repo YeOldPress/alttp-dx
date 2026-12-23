@@ -22,6 +22,7 @@ const particles = @import("particles.zig");
 const util = @import("util.zig");
 const audio = @import("audio.zig");
 const main_mod = @import("main.zig");
+const base_rom = @import("base_rom.zig");
 const poly = @import("poly.zig");
 const nmi = @import("nmi.zig");
 const snes_pkg = @import("snes");
@@ -1138,7 +1139,8 @@ pub export fn ZeldaRunFrame(inputs_in: c_int) callconv(.c) bool {
 }
 
 pub export fn ZeldaSetLanguage(language: ?[*:0]const u8) callconv(.c) void {
-    const kDefaultConf = [3]u8{ 0, 0, 0 };
+    // A language that isn't there gets the ROM's own.
+    const kDefaultConf = base_rom.language();
     var found = MemBlk{ .ptr = &kDefaultConf, .size = 3 };
     if (language) |lang| {
         const n = std.mem.len(lang);
@@ -1199,6 +1201,7 @@ pub export fn SaveLoadSlot(cmd: c_int, which: c_int) callconv(.c) void {
         if (cmd != kSaveLoad_Save) {
             retry_room.forget();
             StateRecorder_Load(&state_recorder, file, cmd == kSaveLoad_Replay);
+            load_gfx.reloadHudTilesForJapanese();
             // A quick save of a randomized file plays its seed, and one of an
             // ordinary file plays the game as it comes. It's the game the
             // file select would have gone into, so that doesn't happen too.

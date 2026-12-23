@@ -18,6 +18,8 @@ const rando_script = @import("rando/script.zig");
 const rando_font = @import("rando/alttpr_font.zig");
 const main_mod = @import("main.zig");
 const util = @import("util.zig");
+const japanese = @import("asset_japanese.zig");
+const base_rom = @import("base_rom.zig");
 const tables = @import("messaging_tables.zig");
 const load_gfx = @import("load_gfx.zig");
 const misc = @import("misc.zig");
@@ -154,14 +156,18 @@ const kTextCmd_IsLetter = 25;
 
 const kTextCmd_EU_Rest = 0x87;
 
+const kTextCmdTwoMore: u32 = 1 << 31;
+
+/// The bytes after the first: one, or two for a Japanese command with a
+/// number (kTextCmdTwoMore).
 inline fn TEXTCMD_MULTIBYTE(a: u32) u32 {
-    return a & 1;
+    return (a & 1) + (a >> 31);
 }
 inline fn TEXTCMD_CMD(a: u32) u32 {
     return (a >> 1) & 0x1f;
 }
 inline fn TEXTCMD_PARAM(a: u32) u32 {
-    return a >> 6;
+    return (a & ~kTextCmdTwoMore) >> 6;
 }
 inline fn TEXTCMD_MK(c: u32, x: u32, m: u32) u32 {
     return c << 6 | x << 1 | m;
@@ -2423,10 +2429,10 @@ fn setLanguage(l: LanguageEnv) void {
     g_zenv.dialogue_flags = l.flags;
 }
 
-/// The US text, the first of the assets' languages (ZeldaSetLanguage's
-/// default).
+/// The US text, the first of the assets' languages. Built from the Japanese
+/// ROM they haven't got it, only a font for lines written in its letters.
 fn useUsLanguage() void {
-    setLanguage(.{ .blk = main_mod.FindInAssetArray(94, 0), .font = main_mod.FindInAssetArray(95, 0), .flags = 0 });
+    setLanguage(.{ .blk = main_mod.FindInAssetArray(94, 0), .font = base_rom.textFont(), .flags = 0 });
 }
 
 /// Back to the language played, once a message shown in the US text is
@@ -2436,9 +2442,35 @@ fn restoreLanguage() void {
     g_played_language = null;
 }
 
+/// Whether the language's text and font are the Japanese game's
+/// (asset_japanese.zig), which are read and drawn their own way.
+fn textIsJapanese() bool {
+    return g_zenv.dialogue_flags & japanese.kFlag != 0;
+}
+
+fn decodeJapanese(a: u8, src: [*]const u8) u32 {
+    return switch (a) {
+        japanese.kScroll => TEXTCMD_MK(0, kTextCmd_Scroll, 0),
+        japanese.kLine1...japanese.kLine1 + 2 => TEXTCMD_MK(0, kTextCmd_1 + (a - japanese.kLine1), 0),
+        japanese.kWaitkey => TEXTCMD_MK(0, kTextCmd_Waitkey, 0),
+        japanese.kEnd => TEXTCMD_MK(0, kTextCmd_EndMessage, 0),
+        japanese.kSpeed => TEXTCMD_MK(src[0], kTextCmd_Speed, 1),
+        japanese.kPage2 => TEXTCMD_MK(@as(u32, 256) + src[0], kTextCmd_IsLetter, 1),
+        japanese.kCommand => blk: {
+            const idx = src[0] -% japanese.kFirstCommand;
+            // Could happen when loading snapshots, as below.
+            if (idx >= tables.kText_CommandLengths_US.len) break :blk TEXTCMD_MK(japanese.kSpace, kTextCmd_IsLetter, 1);
+            if (tables.kText_CommandLengths_US[idx] == 0) break :blk TEXTCMD_MK(0, idx, 1);
+            break :blk TEXTCMD_MK(src[1], idx, 1) | kTextCmdTwoMore;
+        },
+        else => TEXTCMD_MK(a, kTextCmd_IsLetter, 0),
+    };
+}
+
 /// Not declared in messaging.h, but non-static in the C.
 pub export fn Text_DecodeCmd(a_in: u8, src: [*]const u8) callconv(.c) u32 {
     var a = a_in;
+    if (textIsJapanese()) return decodeJapanese(a, src);
     if (g_zenv.dialogue_flags & 1 == 0) {
         // US encoding
         if (a < kTextCommandStart_US)
@@ -2488,7 +2520,7 @@ fn randoMessage(idx: u16, w: []const u8) ?[]const u8 {
 
 /// alttpr.com's font (rando/alttpr_font.zig), built over the US one.
 fn alttprFont() MemBlk {
-    const us = main_mod.FindInAssetArray(95, 0);
+    const us = base_rom.menuFont();
     const glyphs = util.FindIndexInMemblk(us, 0);
     const widths = util.FindIndexInMemblk(us, 1);
     return rando_font.font(glyphs.ptr.?[0..glyphs.size], widths.ptr.?[0..widths.size]);
@@ -2499,7 +2531,7 @@ fn alttprFont() MemBlk {
 /// merchant's sale, the port's own lines), else the US one.
 fn randoFont(idx: u16) MemBlk {
     if (rando_script.inAlttprFont(idx)) return alttprFont();
-    return main_mod.FindInAssetArray(95, 0);
+    return base_rom.textFont();
 }
 
 fn fontWidths(font: MemBlk) []const u8 {
@@ -2565,7 +2597,7 @@ pub export fn Text_LoadCharacterBuffer() callconv(.c) void {
     while (@intFromPtr(src) < @intFromPtr(src_end)) {
         const c = src[0];
         src += 1;
-        if (c >= kTextDictBase) {
+        if (c >= kTextDictBase and !textIsJapanese()) {
             const blk = util.FindIndexInMemblk(dictionary, c - kTextDictBase);
             @memcpy(dst[0..blk.size], blk.ptr.?[0..blk.size]);
             dst += blk.size;
@@ -2583,7 +2615,7 @@ pub export fn Text_LoadCharacterBuffer() callconv(.c) void {
             kTextCmd_Number => { // Text_WritePreloadedNumber
                 const t: u8 = @truncate(TEXTCMD_PARAM(cmd));
                 const v = vars.dialogue_number[t >> 1];
-                dst[0] = 0x34 +% (if (t & 1 != 0) v >> 4 else v & 0xf);
+                dst[0] = (if (textIsJapanese()) japanese.kDigit0 else 0x34) +% (if (t & 1 != 0) v >> 4 else v & 0xf);
                 dst += 1;
             },
             kTextCmd_Position => {
@@ -2597,15 +2629,15 @@ pub export fn Text_LoadCharacterBuffer() callconv(.c) void {
                 // This combination is handled when rendering instead of here
                 dst[0] = c;
                 dst += 1;
-                if (TEXTCMD_MULTIBYTE(cmd) != 0) {
-                    dst[0] = src[0];
+                for (0..TEXTCMD_MULTIBYTE(cmd)) |i| {
+                    dst[0] = src[i];
                     dst += 1;
                 }
             },
         }
         src += TEXTCMD_MULTIBYTE(cmd);
     }
-    dst[0] = 0x7f;
+    dst[0] = if (textIsJapanese()) japanese.kEnd else 0x7f;
     vars.dialogue_msg_read_pos.* = 0;
 }
 
@@ -2621,6 +2653,9 @@ pub export fn Text_WritePlayerName(p: [*]u8) callconv(.c) [*]u8 {
     var n: usize = 6;
     while (n != 0 and p[n - 1] == 0x59)
         n -= 1;
+    if (textIsJapanese()) {
+        for (p[0..n]) |*ch| ch.* = japanese.fromUsLetter(ch.*);
+    }
     return p + n;
 }
 
@@ -2855,7 +2890,7 @@ fn vwfBlitHalf(base_y: u16, src_in: [*]align(1) const u16, width: u8) void {
 }
 
 pub export fn VWF_RenderSingle(c: c_int) callconv(.c) void {
-    if (c != 0x59)
+    if (c != @as(c_int, if (textIsJapanese()) japanese.kSpace else 0x59))
         vars.sound_effect_2.* = 12;
     vars.vwf_line_speed_cur.* = vars.vwf_line_speed.*;
 
@@ -2865,11 +2900,43 @@ pub export fn VWF_RenderSingle(c: c_int) callconv(.c) void {
         vars.vwf_flag_next_line.* = 0;
     }
 
+    if (textIsJapanese()) return drawJapanese(@intCast(c));
     vwfDraw(c);
     // In alttpr.com's font, the rest of a glyph wider than eight pixels,
     // drawn as part of the same character (rando/alttpr_font.zig).
     if (rando_game.active() and g_zenv.dialogue_font_blk.ptr == alttprFont().ptr) {
         if (rando_font.wideRight(@intCast(c))) |right| vwfDraw(right);
+    }
+}
+
+/// Draws glyph `c` of the Japanese font at the line's next place, or the
+/// next line's first when the line's full, as the Japanese game does.
+fn drawJapanese(c: usize) void {
+    if (vars.vwf_arr[vars.vwf_var1.*] >= japanese.kLineFull) {
+        const line: u16 = if (vars.vwf_curline.* >= 4) 0 else vars.vwf_curline.* / 2 + 1;
+        vars.vwf_curline.* = @intCast(line * 2);
+        vars.vwf_line_ptr.* = tables.kVWF_RenderCharacter_renderPos[line];
+        vars.vwf_var1.* = tables.kVWF_RenderCharacter_linePositions[line];
+    }
+    const i = vars.vwf_var1.*;
+    const left: usize = vars.vwf_arr[i];
+    vars.vwf_var1.* = i + 1;
+    vars.vwf_arr[i + 1] = @intCast(left + japanese.kGlyphW);
+
+    const tiles = util.FindIndexInMemblk(g_zenv.dialogue_font_blk, 0);
+    const font = tiles.ptr.?[0..tiles.size];
+    const mbuf: [*]u8 = @ptrCast(vars.messaging_buf);
+    for (0..japanese.kGlyphH) |y| {
+        // The box is 21 tiles of 16 bytes across; a letter is two rows tall.
+        const row = vars.vwf_line_ptr.* + (y >> 3) * 0x150 + (y & 7) * 2;
+        for (left..left + japanese.kGlyphW, 0..) |px, x| {
+            const at = row + (px >> 3) * 16;
+            const mask = tables.kVWF_RenderCharacter_setMasks[px & 7];
+            const v = japanese.pixel(font, c, x, y);
+            for (0..2) |plane| {
+                if (v >> @intCast(plane) & 1 != 0) mbuf[at + plane] |= mask else mbuf[at + plane] &= ~mask;
+            }
+        }
     }
 }
 
@@ -2968,8 +3035,11 @@ pub export fn RenderText_DrawSelectedYItem() callconv(.c) void {
     p += @as(usize, if (item == 3 or item == 32) 1 else linkItems()[item]) * 4;
     const vwf300 = g_ram[0x1300..].ptr;
     const src: [*]const u8 = @ptrCast(p);
-    @memcpy((vwf300 + 0xc2)[0..4], src[0..4]);
-    @memcpy((vwf300 + 0xec)[0..4], (src + 4)[0..4]);
+    // The Japanese message leaves the place for it on its second line, 16
+    // tiles in; the US one on its third, 13 in.
+    const at: usize = if (textIsJapanese()) (2 * 21 + 16) * 2 else 0xc2;
+    @memcpy((vwf300 + at)[0..4], src[0..4]);
+    @memcpy((vwf300 + at + 21 * 2)[0..4], (src + 4)[0..4]);
 }
 
 pub export fn RenderText_Draw_Choose2HiOr3() callconv(.c) void {

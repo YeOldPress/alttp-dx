@@ -7,6 +7,7 @@
 //! as the image stays in indexed color.
 const std = @import("std");
 const rom_mod = @import("rom.zig");
+const japanese = @import("asset_japanese.zig");
 const png = @import("png.zig");
 const asset_tables = @import("asset_tables.zig");
 
@@ -112,6 +113,8 @@ pub fn fontType(lang: rom_mod.Language) FontType {
         .redux => .{ .addr = 0x8e8000, .count = 256, .file = "font_redux.png", .widths_addr = 0x8ECADF, .widths = 99 },
         .nl => .{ .addr = 0x8e8000, .count = 256, .file = "font_nl.png", .widths_addr = 0x8ECADF, .widths = 99 },
         .sv => .{ .addr = 0x8e8000, .count = 256, .file = "font_sv.png", .widths_addr = 0x8ECADF, .widths = 99 },
+        // asset_japanese.zig reads this one; every glyph is the same width.
+        .ja => .{ .addr = 0x8e8000, .count = japanese.kGlyphs, .file = japanese.kFontFile, .widths_addr = 0, .widths = 0 },
     };
 }
 
@@ -138,9 +141,28 @@ fn ptRemap(rom: Rom, i: usize) usize {
     return i;
 }
 
+fn fontPalette(rom: Rom) [256][3]u8 {
+    var pal: [256][3]u8 = @splat(.{ 0, 0, 0 });
+    const hud = hudPalette(rom);
+    @memcpy(pal[0..128], &hud);
+    pal[0] = .{ 192, 192, 192 };
+    pal[255] = .{ 128, 128, 128 };
+    return pal;
+}
+
+fn exportJapaneseFont(alloc: std.mem.Allocator, rom: Rom) ![]u8 {
+    const font = try japanese.romFont(alloc, rom);
+    defer alloc.free(font);
+    const pixels = try japanese.fontToPixels(alloc, font);
+    defer alloc.free(pixels);
+    const pal = fontPalette(rom);
+    return png.encode(alloc, japanese.kPngW, japanese.kPngH, .indexed, pixels, &pal);
+}
+
 /// font.png, or font_xx.png for another language: each glyph in its box,
 /// with a marker pixel (255) where its width ends.
 pub fn exportFont(alloc: std.mem.Allocator, rom: Rom, lang: rom_mod.Language) ![]u8 {
+    if (lang == .ja) return exportJapaneseFont(alloc, rom);
     const ft = fontType(lang);
     const h = ft.count / 32 * 17;
     const data = try rom.getBytes(alloc, ft.addr, ft.count * 16);
@@ -171,11 +193,7 @@ pub fn exportFont(alloc: std.mem.Allocator, rom: Rom, lang: rom_mod.Language) ![
             if (j < n_widths) pixels[base_offs + widths[j] - 1] = 255;
         }
     }
-    var pal: [256][3]u8 = @splat(.{ 0, 0, 0 });
-    const hud = hudPalette(rom);
-    @memcpy(pal[0..128], &hud);
-    pal[0] = .{ 192, 192, 192 };
-    pal[255] = .{ 128, 128, 128 };
+    const pal = fontPalette(rom);
     return png.encode(alloc, kFontW, @intCast(h), .indexed, pixels, &pal);
 }
 
@@ -183,6 +201,12 @@ pub fn exportFont(alloc: std.mem.Allocator, rom: Rom, lang: rom_mod.Language) ![
 /// encode_font_from_png.
 pub fn importFont(alloc: std.mem.Allocator, img: png.Image, lang: rom_mod.Language) !struct { tiles: []u8, widths: []u8 } {
     if (img.kind != .indexed) return error.FontNotIndexed;
+    if (lang == .ja) {
+        if (img.width != japanese.kPngW or img.height != japanese.kPngH) return error.WrongSize;
+        const font = try japanese.fontFromPixels(alloc, img.pixels);
+        errdefer alloc.free(font);
+        return .{ .tiles = font, .widths = try alloc.dupe(u8, &.{japanese.kGlyphW}) };
+    }
     if (img.width != kFontW or img.height < 136) return error.WrongSize;
     const d = img.pixels;
     const tiles = try alloc.alloc(u8, 256 * 16);

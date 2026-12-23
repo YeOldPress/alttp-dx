@@ -29,7 +29,7 @@ pub fn buildSprites(alloc: std.mem.Allocator, rom: Rom, offsets_out: *[kRoomCoun
     offsets_out.* = @splat(0);
 
     for (0..kRoomCount) |i| {
-        const base: u32 = 0x890000 + @as(u32, rom.getWord(0x89d62e + @as(u32, @intCast(i)) * 2));
+        const base: u32 = 0x890000 + @as(u32, rom.getWord(rom.at(0x89d62e) + @as(u32, @intCast(i)) * 2));
         const sort_mode = rom.getByte(base);
 
         const ea = base + 1;
@@ -57,7 +57,7 @@ pub fn buildSecrets(alloc: std.mem.Allocator, rom: Rom) ![]u8 {
     var has: [kRoomCount]bool = @splat(false);
 
     for (0..kRoomCount) |i| {
-        var ea: u32 = 0x810000 | @as(u32, rom.getWord(0x81db69 + @as(u32, @intCast(i)) * 2));
+        var ea: u32 = 0x810000 | @as(u32, rom.getWord(rom.at(0x81db69) + @as(u32, @intCast(i)) * 2));
         if (rom.getWord(ea) == 0xffff) continue;
 
         const at = res.items.len;
@@ -112,7 +112,7 @@ pub fn buildRooms(alloc: std.mem.Allocator, rom: Rom) !Rooms {
     var door_offsets: [kRoomCount]u16 = @splat(0);
 
     for (0..kRoomCount) |i| {
-        const ptr: u32 = 0x1f8000 + @as(u32, @intCast(i)) * 3;
+        const ptr: u32 = rom.at(0x1f8000) + @as(u32, @intCast(i)) * 3;
         const room_addr = @as(u32, rom.getByte(ptr)) |
             (@as(u32, rom.getByte(ptr + 1)) << 8) |
             (@as(u32, rom.getByte(ptr + 2)) << 16);
@@ -193,10 +193,10 @@ pub fn buildHeaders(alloc: std.mem.Allocator, rom: Rom) !Headers {
     var offsets: [kRoomCount]u16 = @splat(0);
 
     for (0..kRoomCount) |i| {
-        var hp: u32 = 0x40000 | @as(u32, rom.getWord(0x04f502 + @as(u32, @intCast(i)) * 2));
+        var hp: u32 = 0x40000 | @as(u32, rom.getWord(rom.at(0x04f502) + @as(u32, @intCast(i)) * 2));
         // One room points at a slot that is not a header; the old Python sends it
         // somewhere harmlessly full of zeros instead.
-        if (hp == 0x4ffef) hp = 0x82edc5;
+        if (hp == rom.at(0x4ffef)) hp = rom.at(0x82edc5);
 
         var h: [14]u8 = undefined;
         for (&h, 0..) |*b, k| b.* = rom.getByte(hp + @as(u32, @intCast(k)));
@@ -220,7 +220,7 @@ pub fn buildChests(alloc: std.mem.Allocator, rom: Rom) ![]u8 {
 
     for (0..kRoomCount) |room| {
         for (0..504 / 3) |k| {
-            const ea = 0x81e96e + @as(u32, @intCast(k)) * 3;
+            const ea = rom.at(0x81e96e) + @as(u32, @intCast(k)) * 3;
             const w = rom.getWord(ea);
             if ((w & 0x7fff) != room) continue;
             const big = (w & 0x8000) != 0;
@@ -239,7 +239,7 @@ pub fn buildPitsHurtPlayer(alloc: std.mem.Allocator, rom: Rom) ![]u8 {
 
     for (0..kRoomCount) |room| {
         for (0..57) |k| {
-            if (rom.getWord(0x80990c + @as(u32, @intCast(k)) * 2) == room) {
+            if (rom.getWord(rom.at(0x80990c) + @as(u32, @intCast(k)) * 2) == room) {
                 try out.append(alloc, @intCast(room));
                 break;
             }
@@ -288,11 +288,11 @@ pub fn buildLayerSet(alloc: std.mem.Allocator, rom: Rom, ptr_table: u32, count: 
 }
 
 pub fn buildDefaultRooms(alloc: std.mem.Allocator, rom: Rom) !Layers {
-    return buildLayerSet(alloc, rom, 0x84ef2f, 8);
+    return buildLayerSet(alloc, rom, rom.at(0x84ef2f), 8);
 }
 
 pub fn buildOverlayRooms(alloc: std.mem.Allocator, rom: Rom) !Layers {
-    return buildLayerSet(alloc, rom, 0x84ecc0, 19);
+    return buildLayerSet(alloc, rom, rom.at(0x84ecc0), 19);
 }
 
 const testing = std.testing;

@@ -148,8 +148,8 @@ pub const kSettings = [_]Setting{
     .{ .section = "General", .key = "DisableFrameDelay", .label = "Disable Frame Delay", .kind = .toggle },
     .{ .section = "General", .key = "Rumble", .label = "Rumble", .kind = .{ .number = .{ .min = 0, .max = 100, .step = 10, .suffix = "%" } } },
     .{ .section = "General", .key = "Language", .label = "Language", .kind = .{ .choice = .{
-        .values = &.{ "us", "de", "fr", "fr-c", "en", "es", "pl", "pt", "redux", "nl", "sv" },
-        .labels = &.{ "English", "German", "French", "French (CA)", "English (EU)", "Spanish", "Polish", "Portuguese", "Redux", "Dutch", "Swedish" },
+        .values = &.{ "us", "de", "fr", "fr-c", "en", "es", "pl", "pt", "redux", "nl", "sv", "ja" },
+        .labels = &.{ "English", "German", "French", "French (CA)", "English (EU)", "Spanish", "Polish", "Portuguese", "Redux", "Dutch", "Swedish", "Japanese" },
     } } },
 
     .{ .section = kSectionMark, .key = "", .label = "GRAPHICS", .kind = .text },
@@ -2027,7 +2027,7 @@ const Repeat = kit.Repeat;
 /// What is sitting in zelda3_assets.dat.
 pub const AssetState = enum {
     missing,
-    /// Present and matching the file the old Python tool builds from a US ROM.
+    /// Present and just what this version builds from the US or Japanese ROM.
     verified,
     /// Built for this version, but not from the plain US ROM alone: a mod,
     /// or extra languages. The game loads it, so it plays.
@@ -2080,7 +2080,7 @@ fn checkAssetsAt(alloc: std.mem.Allocator, path: [*:0]const u8) AssetState {
         hex[i * 2] = kHexDigits[byte >> 4];
         hex[i * 2 + 1] = kHexDigits[byte & 0xf];
     }
-    if (std.mem.eql(u8, &hex, asset_all.kReferenceDigest)) return .verified;
+    if (asset_all.isStandard(&hex)) return .verified;
     return if (@import("asset_pack.zig").loadsInGame(data)) .custom else .unrecognized;
 }
 
@@ -2405,14 +2405,14 @@ fn drawModernModal(page: *const start_page.Page, v: View) void {
             d.title = "Drop a ROM on this window";
             if (g_rom_path != null) {
                 d.lines = &.{
-                    L{ .text = "Any .sfc file. The name doesn't matter, it's checked." },
+                    L{ .text = "The US or the Japanese one. The name doesn't matter." },
                     L{ .text = "" },
                     L{ .text = std.fmt.bufPrint(&buf, "Or press {s} to use", .{pad_names.current.hint("A / Enter", &buf2)}) catch "", .tone = .plain },
                     L{ .text = kRomPath, .tone = .accent },
                 };
             } else {
                 d.lines = &.{
-                    L{ .text = "Any .sfc file. The name doesn't matter, it's checked." },
+                    L{ .text = "The US or the Japanese one. The name doesn't matter." },
                     L{ .text = "" },
                     L{ .text = std.fmt.bufPrint(&buf, "{s} to cancel", .{pad_names.current.hint("B / Esc", &buf2)}) catch "" },
                 };
@@ -3427,7 +3427,7 @@ fn drawModal(renderer: *c.SDL_Renderer, v: View) void {
         },
         .rom => {
             drawTextCentered(renderer, cx, box.y + 26, kColorSelect, "DROP A ROM ON THIS WINDOW", kScale);
-            drawTextCentered(renderer, cx, box.y + 26 + kRowH, kColorTextDim, "ANY .SFC FILE - THE NAME DOES", kScale);
+            drawTextCentered(renderer, cx, box.y + 26 + kRowH, kColorTextDim, "US OR JAPANESE - THE NAME DOES", kScale);
             drawTextCentered(renderer, cx, box.y + 26 + kRowH * 2, kColorTextDim, "NOT MATTER, IT IS CHECKED", kScale);
 
             // Offer the one already sitting beside the game, if there is one.
@@ -3673,12 +3673,13 @@ fn regionName(lang: rom_mod.Language) []const u8 {
         .redux => "REDUX",
         .nl => "DUTCH",
         .sv => "SWEDISH",
+        .ja => "JAPANESE",
     };
 }
 
 /// Builds the assets from a ROM the user dropped on the window. The name is
 /// not trusted: the file is identified by hashing it, the same way the
-/// Python tool does, and only the US release can be built from.
+/// Python tool does, and only the US and Japanese releases can be built from.
 fn buildAssetsFromDrop(alloc: std.mem.Allocator, path: [*:0]const u8) []const u8 {
     if (!looksLikeRom(std.mem.span(path))) return "NOT A .SFC FILE";
 
@@ -3686,12 +3687,12 @@ fn buildAssetsFromDrop(alloc: std.mem.Allocator, path: [*:0]const u8) []const u8
     defer rom.deinit();
 
     const lang = rom.language orelse return "UNRECOGNIZED ROM";
-    if (lang != .us) {
+    if (!rom.buildsAssets()) {
         // Naming the region makes it obvious this is the wrong dump rather
         // than a corrupt one.
         g_status_buf = undefined;
-        return std.fmt.bufPrint(&g_status_buf, "{s} ROM - NEEDS THE US ONE", .{regionName(lang)}) catch
-            "WRONG REGION - NEEDS THE US ROM";
+        return std.fmt.bufPrint(&g_status_buf, "{s} - NEEDS US OR JAPANESE", .{regionName(lang)}) catch
+            "WRONG REGION";
     }
 
     const data = asset_all.buildFile(alloc, rom) catch return "COULD NOT BUILD ASSETS";
@@ -3705,7 +3706,7 @@ fn buildAssetsFromDrop(alloc: std.mem.Allocator, path: [*:0]const u8) []const u8
         g_rom_buf[span.len] = 0;
         g_rom_path = g_rom_buf[0..span.len :0];
     }
-    return "US ROM VERIFIED - ASSETS BUILT";
+    return if (lang == .ja) "JAPANESE ROM - ASSETS BUILT" else "US ROM VERIFIED - ASSETS BUILT";
 }
 
 /// Backing store for status lines that are built at runtime.
@@ -3718,7 +3719,7 @@ fn buildAssets(alloc: std.mem.Allocator) []const u8 {
 
     var rom = rom_mod.Rom.load(alloc, path.ptr) catch return "COULD NOT READ ROM";
     defer rom.deinit();
-    if (rom.language != .us) return "ROM IS NOT THE US RELEASE";
+    if (!rom.buildsAssets()) return "NOT THE US OR JAPANESE ROM";
 
     const data = asset_all.buildFile(alloc, rom) catch return "COULD NOT BUILD ASSETS";
     defer alloc.free(data);
@@ -5632,7 +5633,7 @@ test "the on-screen strings fit the window" {
         "QUIT THE GAME?",
         "UNSAVED CHANGES WILL BE LOST",
         "DROP A ROM ON THIS WINDOW",
-        "ANY .SFC FILE - THE NAME DOES",
+        "US OR JAPANESE - THE NAME DOES",
         "NOT MATTER, IT IS CHECKED",
         "OR PRESS A/ENTER TO USE",
         "SETTINGS",
@@ -5668,7 +5669,7 @@ test "the on-screen strings fit the window" {
         "DRAG A .SFC ROM HERE FIRST",
         "NEED zelda3.sfc TO BUILD ASSETS",
         "NOT A .SFC FILE",
-        "ROM IS NOT THE US RELEASE",
+        "NOT THE US OR JAPANESE ROM",
         "SAVED",
         "NO CHANGES TO SAVE",
         // The longest value label, which shares the row with its name.
@@ -5679,6 +5680,7 @@ test "the on-screen strings fit the window" {
         "UNRECOGNIZED ROM",
         "UNSAVED CHANGES",
         "US ROM VERIFIED - ASSETS BUILT",
+        "JAPANESE ROM - ASSETS BUILT",
     }) |line| {
         testing.expect(line.len <= max_chars) catch |err| {
             std.debug.print("too wide ({d} > {d}): {s}\n", .{ line.len, max_chars, line });
@@ -5689,7 +5691,7 @@ test "the on-screen strings fit the window" {
     // The longest region name has to fit the sentence it goes into.
     for (std.enums.values(rom_mod.Language)) |lang| {
         var buf: [64]u8 = undefined;
-        const line = try std.fmt.bufPrint(&buf, "{s} ROM - NEEDS THE US ONE", .{regionName(lang)});
+        const line = try std.fmt.bufPrint(&buf, "{s} - NEEDS US OR JAPANESE", .{regionName(lang)});
         try testing.expect(line.len <= max_chars);
     }
 }

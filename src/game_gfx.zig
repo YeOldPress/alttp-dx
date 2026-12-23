@@ -11,6 +11,8 @@ const rtl = @import("zelda_rtl_types.zig");
 const util = @import("util.zig");
 const ppu_types = @import("snes").ppu_types;
 const text_tables = @import("asset_text_tables.zig");
+const base_rom = @import("base_rom.zig");
+const japanese = @import("asset_japanese.zig");
 
 extern fn Decomp_spr(dst: [*]u8, gfx: c_int) c_int;
 
@@ -225,7 +227,8 @@ const Font = struct {
     widths: []const u8,
 
     fn get() ?Font {
-        const blk = rtl.g_zenv.dialogue_font_blk;
+        // The Japanese game's letters aren't in the US font's places.
+        const blk = if (rtl.g_zenv.dialogue_flags & japanese.kFlag != 0) base_rom.textFont() else rtl.g_zenv.dialogue_font_blk;
         if (blk.ptr == null) return null;
         const data = util.FindIndexInMemblk(blk, 0);
         const widths = util.FindIndexInMemblk(blk, 1);

@@ -309,7 +309,7 @@ const Screen = enum {
     /// What it's for, under its heading.
     fn about(self: Screen) []const u8 {
         return switch (self) {
-            .assets => "Make the game's asset file from your US ROM. Do this once, and again after an update.",
+            .assets => "Make the game's asset file from your US or Japanese ROM. Do this once, and again after an update.",
             .modding => "Export the game's text, maps and pictures to a folder, edit them, then build them back in.",
             .graphics => "Look through the pictures in your work folder, or preview a custom Link sprite.",
             .languages => "Take the text out of a translated ROM, like German, French or Redux, and build it into the game.",
@@ -524,7 +524,7 @@ const Job = enum {
     /// What to try when it fails, under what went wrong.
     fn hint(self: Job) []const u8 {
         return switch (self) {
-            .build => "Check it's the US ROM, and that no other program has the asset file open.",
+            .build => "Check it's the US or Japanese ROM, and that no other program has the asset file open.",
             .build_from_files => "Usually a slip in an edited file. The Activity below names the file and line.",
             .export_files, .extract_dialogue => "Check the work folder is somewhere you can save to.",
             .input_log => "Pick a snapshot the game saved, from its saves folder.",
@@ -967,7 +967,8 @@ fn romTag(st: *State) ?Tag {
     if (mustTag(rom, .file)) |t| return t;
     return switch (romKind(st)) {
         .us => .{ .text = "\u{2713} US ROM", .color = kOk },
-        .other => .{ .text = "Not the US ROM", .color = kWarn },
+        .ja => .{ .text = "\u{2713} Japanese ROM", .color = kOk },
+        .other => .{ .text = "Not US or Japanese", .color = kWarn },
         .unreadable => .{ .text = "Can't read it", .color = kWarn },
     };
 }
@@ -999,7 +1000,7 @@ fn statusLine(ui: *Ui, x: f32, y: f32, say: []const u8) void {
     ui.p.text(.body, x, y, kTextDim, say);
 }
 
-const RomKind = enum { us, other, unreadable };
+const RomKind = enum { us, ja, other, unreadable };
 
 /// What the picked ROM is, read when it changes.
 fn romKind(st: *State) RomKind {
@@ -1013,19 +1014,25 @@ fn romKind(st: *State) RomKind {
     defer alloc.free(z);
     var r = rom_mod.Rom.load(alloc, z.ptr) catch return .unreadable;
     defer r.deinit();
-    st.rom_kind = if (r.language == .us) .us else .other;
+    st.rom_kind = if (r.language == .us) .us else if (r.language == .ja) .ja else .other;
     return st.rom_kind;
 }
 
 /// What the ROM is missing, if anything.
 fn romStep(st: *State) ?[]const u8 {
-    if (st.get(.rom).len == 0) return "Pick your US ROM, or drop it on the window.";
+    if (st.get(.rom).len == 0) return "Pick your ROM, or drop it on the window.";
     if (!Must.file.satisfiedBy(st.get(.rom))) return "That ROM isn't there anymore. Pick it again.";
     return switch (romKind(st)) {
-        .us => null,
-        .other => "That isn't the US ROM, which the build needs.",
+        .us, .ja => null,
+        .other => "The build needs the US ROM or the Japanese one.",
         .unreadable => "That ROM couldn't be read. Pick it again.",
     };
+}
+
+/// The same for the files to edit, which come out of the US ROM only.
+fn moddingRomStep(st: *State) ?[]const u8 {
+    if (romStep(st)) |step| return step;
+    return if (romKind(st) == .us) null else "Modding files come from the US ROM only.";
 }
 
 const kLangCount = @typeInfo(Language).@"enum".field_names.len;
@@ -1067,7 +1074,7 @@ fn drawModding(ui: *Ui, alloc: std.mem.Allocator, st: *State, window: ?*c.SDL_Wi
     y += 48;
 
     const idle = !jobRunning();
-    const rom_ok = romStep(st) == null;
+    const rom_ok = moddingRomStep(st) == null;
     const exported = Must.folder.satisfiedBy(st.get(.folder));
     const can_export = idle and rom_ok and st.get(.folder).len != 0;
     // Exporting comes first; once there's a folder, building from it is the
@@ -1084,7 +1091,7 @@ fn drawModding(ui: *Ui, alloc: std.mem.Allocator, st: *State, window: ?*c.SDL_Wi
         width = buttonsWidth(ui, &.{ "Build from Files", "Export Again" });
     }
 
-    statusLine(ui, pg.x + width + 20, y + 9, romStep(st) orelse if (st.get(.folder).len == 0)
+    statusLine(ui, pg.x + width + 20, y + 9, moddingRomStep(st) orelse if (st.get(.folder).len == 0)
         "Pick a work folder for the files."
     else if (!exported)
         "Export fills the work folder."
@@ -1121,7 +1128,7 @@ fn watchFolder(alloc: std.mem.Allocator, st: *State, now: u64) void {
     defer st.watch_seen = s;
     if (s == st.watch_built or s != st.watch_seen) return;
     st.watch_built = s;
-    if (romStep(st) != null or st.get(.out).len == 0) return;
+    if (moddingRomStep(st) != null or st.get(.out).len == 0) return;
     g_logger.info("A file in the work folder changed. Rebuilding.", .{});
     startJob(alloc, st, .build_from_files);
 }
@@ -1287,6 +1294,7 @@ fn languageName(lang: Language) []const u8 {
         .redux => "Redux",
         .nl => "Dutch",
         .sv => "Swedish",
+        .ja => "Japanese",
     };
 }
 
@@ -1299,7 +1307,7 @@ fn drawLanguages(ui: *Ui, alloc: std.mem.Allocator, st: *State, window: ?*c.SDL_
     y += kFieldStep;
     pathField(ui, window, st, pg.x, y, pg.w, "Work folder", .folder, "Where the extracted text goes", folderTag(st.get(.folder)));
     y += kFieldStep;
-    pathField(ui, window, st, pg.x, y, pg.w, "Your US ROM", .rom, "The build needs it too", romTag(st));
+    pathField(ui, window, st, pg.x, y, pg.w, "Your ROM", .rom, "The build needs it too", romTag(st));
     y += kFieldStep - 4;
 
     // Only the languages the folder has text for, which are the ones there
@@ -1442,7 +1450,7 @@ fn drawSidebar(ui: *Ui, alloc: std.mem.Allocator, st: *State) void {
     if (hit.pressed) play(alloc, ui, st);
 
     const line: struct { []const u8, []const u8, Color } = switch (st.assetsNow(alloc)) {
-        .standard => .{ "Assets ready", "Built from your US ROM", kOk },
+        .standard => .{ "Assets ready", "Built from your ROM", kOk },
         .custom => .{ "Custom assets", "From a mod or translation", kOk },
         .missing => .{ "No assets yet", "Build them from your ROM", kWarn },
         .old => .{ "Assets out of date", "Build them again", kWarn },
@@ -1864,7 +1872,7 @@ test "what the window remembers comes back as it was" {
 }
 
 /// Whether the asset file at `path` is there, whether it's the one this
-/// version builds from the US ROM, and if not, whether the game loads it.
+/// version builds from a ROM, and if not, whether the game loads it.
 fn assetState(alloc: std.mem.Allocator, path: []const u8) AssetState {
     const z = alloc.dupeSentinel(u8, path, 0) catch return .missing;
     defer alloc.free(z);
@@ -1873,7 +1881,7 @@ fn assetState(alloc: std.mem.Allocator, path: []const u8) AssetState {
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(data, &digest, .{});
     const hex = std.fmt.bytesToHex(digest, .lower);
-    if (std.mem.eql(u8, &hex, @import("asset_all.zig").kReferenceDigest)) return .standard;
+    if (@import("asset_all.zig").isStandard(&hex)) return .standard;
     return if (@import("asset_pack.zig").loadsInGame(data)) .custom else .old;
 }
 
@@ -2290,7 +2298,7 @@ fn drawEmbedded(ui: *Ui, alloc: std.mem.Allocator, st: *State, window: ?*c.SDL_W
         y += 60;
     }
     const line: struct { []const u8, []const u8, Color } = switch (st.assetsNow(alloc)) {
-        .standard => .{ "Assets ready", "Built from your US ROM", kOk },
+        .standard => .{ "Assets ready", "Built from your ROM", kOk },
         .custom => .{ "Custom assets", "From a mod or translation", kOk },
         .missing => .{ "No assets yet", "Build them from your ROM", kWarn },
         .old => .{ "Assets out of date", "Build them again", kWarn },
