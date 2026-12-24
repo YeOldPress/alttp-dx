@@ -2939,6 +2939,29 @@ test "an ancilla on a diagonal wall reads the wall's own slope" {
     try std.testing.expect(!Ancilla_CheckTileCollision_targeted(0, x, y));
 }
 
+test "a sword beam hits a diagonal wall whatever an enemy stood on last" {
+    // Issue #25, out on the overworld: a map that's all one diagonal wall.
+    const ptrs = &@import("main.zig").g_asset_ptrs;
+    const old = ptrs.*;
+    defer ptrs.* = old;
+    const map8: [8]u8 = @splat(0);
+    const attrs: [512]u8 = @splat(0x18);
+    ptrs[70] = &map8;
+    ptrs[163] = &attrs;
+    // The tile that made index 452 of the 32.
+    for ([_]u8{ 0x48, 0, 0x10, 0xff }) |stale| {
+        @memset(&rtl.g_ram, 0);
+        vars.sprite_tiletype.* = stale;
+        vars.ancilla_type[0] = 0xc;
+        // Its corner is 8 pixels on: pixel (4, 2) of a tile, the solid side.
+        swordbeam_temp_x().* = 0x44;
+        swordbeam_temp_y().* = 0x42;
+        Ancilla_SwordBeam(0);
+        // It's now the flash of a beam that hit something.
+        try std.testing.expectEqual(4, vars.ancilla_type[0]);
+    }
+}
+
 fn expired(timer: *u8) bool {
     timer.* -%= 1;
     return sign8(timer.*);
