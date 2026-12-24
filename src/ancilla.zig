@@ -1010,6 +1010,23 @@ fn tileCheckExtraX() u16 {
     return xt;
 }
 
+/// Whether an ancilla at (x, y) hits the diagonal wall it's over, whose
+/// attribute is `tile_attr` (0x18-0x1B).
+///
+/// The game hands this to the sprites' slope check, which reads the tile from
+/// sprite_tiletype ($0FA5) and takes 0x10 off it. On the overworld nothing
+/// here sets that, so it's whatever the last sprite looked at; indoors it's
+/// set, but to 0x18-0x1B, still past the four slopes the table holds. Either
+/// way the SNES indexes past the table into the code after it, and a
+/// boomerang thrown at a diagonal wall bounces or passes through by chance;
+/// the C reads past it the same way, and here that trapped (issue #7). The
+/// overworld also had x shifted down to a tile column by then. The slope's
+/// direction is the attribute's low bits, as Link's own walls read it, and x
+/// is the pixel.
+fn ancillaSlopeBlocks(tile_attr: u8, x: u16, y: u16) bool {
+    return sprite.slopeBlocks(tile_attr & 3, x, y);
+}
+
 pub export fn Ancilla_CheckTileCollision_targeted(k: c_int, x_in: u16, y: u16) callconv(.c) bool {
     const ku: usize = @intCast(k);
     var x = x_in;
@@ -1041,7 +1058,7 @@ pub export fn Ancilla_CheckTileCollision_targeted(k: c_int, x_in: u16, y: u16) c
         if (t == 1) {
             set_alert = true;
         } else if (t == 2) {
-            return sprite.Entity_CheckSlopedTileCollision(x, y);
+            return ancillaSlopeBlocks(tile_attr, x_in, y);
         } else if (t == 3) {
             if (vars.ancilla_floor2[ku] != 0) {
                 set_alert = true;
@@ -1091,7 +1108,8 @@ pub export fn Ancilla_CheckTileCollision_Class2(k: c_int) callconv(.c) bool {
 pub export fn Ancilla_CheckTileCollision_Class2_Inner(k: c_int) callconv(.c) bool {
     const ku: usize = @intCast(k);
     const d: usize = vars.ancilla_dir[ku];
-    var x = Ancilla_GetX(k) +% @as(u16, @bitCast(@as(i16, tables.kAncilla_CheckTileColl_X[d])));
+    const x0 = Ancilla_GetX(k) +% @as(u16, @bitCast(@as(i16, tables.kAncilla_CheckTileColl_X[d])));
+    var x = x0;
     const y = Ancilla_GetY(k) +% @as(u16, @bitCast(@as(i16, tables.kAncilla_CheckTileColl_Y[d])));
 
     if ((y -% vars.BG2VOFS_copy2.*) >= 224 or (x -% vars.BG2HOFS_copy2.*) >= 256)
@@ -1113,7 +1131,7 @@ pub export fn Ancilla_CheckTileCollision_Class2_Inner(k: c_int) callconv(.c) boo
     if (t == 0)
         return false;
     if (t == 2)
-        return sprite.Entity_CheckSlopedTileCollision(x, y);
+        return ancillaSlopeBlocks(tile_attr, x0, y);
     if (t == 4) {
         if (vars.ancilla_floor2[ku] != 0)
             return true;
@@ -1995,7 +2013,13 @@ pub export fn Ancilla_LatchAltitudeAboveLink(k: c_int) callconv(.c) void {
 }
 
 pub export fn Ancilla_LatchLinkCoordinates(k: c_int, j_in: c_int) callconv(.c) void {
-    const j: usize = @as(usize, @intCast(j_in)) * 4 + (vars.link_direction_facing.* >> 1);
+    // The tables have three rows, for the three stages of a lift. The bomb
+    // and the Somaria block also ask for a fourth, once they're overhead,
+    // which the original read past the tables' end for; either way the
+    // carried position (Ancilla_LatchCarriedPosition) replaces it straight
+    // after, so the last row does.
+    const row: usize = @min(@as(usize, @intCast(j_in)), tables.kAncilla_Func3_X.len / 4 - 1);
+    const j: usize = row * 4 + (vars.link_direction_facing.* >> 1);
     Ancilla_SetXY(
         k,
         vars.link_x_coord.* +% @as(u16, @bitCast(@as(i16, tables.kAncilla_Func3_X[j]))),
@@ -2903,6 +2927,45 @@ test "ice rod wall-hit animation terminates at frame two" {
     Ancilla11_IceRodWallHit(0);
     try std.testing.expectEqual(@as(u8, 0), vars.ancilla_type[0]);
     try std.testing.expectEqual(@as(u8, 7), vars.ancilla_aux_timer[0]);
+}
+
+test "an ancilla on a diagonal wall reads the wall's own slope" {
+    @memset(&rtl.g_ram, 0);
+    vars.player_is_indoors.* = 1;
+    vars.ancilla_type[0] = 5;
+    // Pixel (3, 2) of the tile at column 2, row 2.
+    const x: u16 = 16 + 3;
+    const y: u16 = 16 + 2;
+    const t = 2 + 2 * 64;
+    // Below the line for one facing, above it for the opposite one; both
+    // used to index past the slope table.
+    vars.dung_bg2_attr_table[t] = 0x18;
+    try std.testing.expect(Ancilla_CheckTileCollision_targeted(0, x, y));
+    vars.dung_bg2_attr_table[t] = 0x1b;
+    try std.testing.expect(!Ancilla_CheckTileCollision_targeted(0, x, y));
+}
+
+test "a sword beam hits a diagonal wall whatever an enemy stood on last" {
+    // Issue #25, out on the overworld: a map that's all one diagonal wall.
+    const ptrs = &@import("main.zig").g_asset_ptrs;
+    const old = ptrs.*;
+    defer ptrs.* = old;
+    const map8: [8]u8 = @splat(0);
+    const attrs: [512]u8 = @splat(0x18);
+    ptrs[70] = &map8;
+    ptrs[163] = &attrs;
+    // The tile that made index 452 of the 32.
+    for ([_]u8{ 0x48, 0, 0x10, 0xff }) |stale| {
+        @memset(&rtl.g_ram, 0);
+        vars.sprite_tiletype.* = stale;
+        vars.ancilla_type[0] = 0xc;
+        // Its corner is 8 pixels on: pixel (4, 2) of a tile, the solid side.
+        swordbeam_temp_x().* = 0x44;
+        swordbeam_temp_y().* = 0x42;
+        Ancilla_SwordBeam(0);
+        // It's now the flash of a beam that hit something.
+        try std.testing.expectEqual(4, vars.ancilla_type[0]);
+    }
 }
 
 fn expired(timer: *u8) bool {

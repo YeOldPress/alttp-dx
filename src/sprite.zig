@@ -1689,8 +1689,13 @@ pub export fn SpriteStunned_Main_Func1(k: c_int) callconv(.c) void {
             vars.sprite_oam_flags[ki] = (vars.sprite_oam_flags[ki] & 0xf1) | 4;
         const kk: u32 = @bitCast(k);
         const tt: u8 = @truncate((kk << 4) ^ @as(u32, vars.frame_counter.*));
-        if ((tt | vars.submodule_index.*) &
-            tables.kSpriteStunned_Main_Func1_Masks[vars.sprite_delay_main[ki] >> 4] != 0)
+        // The table only covers delays up to 0x6f; the original read past
+        // its end for longer ones. Its last entries are all 0 (a sparkle
+        // every frame), so anything longer sparkles the same.
+        const masks = tables.kSpriteStunned_Main_Func1_Masks;
+        const slot: usize = vars.sprite_delay_main[ki] >> 4;
+        const mask: u8 = if (slot < masks.len) masks[slot] else 0;
+        if ((tt | vars.submodule_index.*) & mask != 0)
             return;
         const x: u16 = @bitCast(@as(i16, tables.kSparkleGarnish_XY[misc.GetRandomNumber() & 3]));
         const y: u16 = @bitCast(@as(i16, tables.kSparkleGarnish_XY[misc.GetRandomNumber() & 3]));
@@ -2003,11 +2008,16 @@ pub export fn Sprite_GetTileAttribute(k: c_int, x: *u16, y: u16) callconv(.c) u8
 }
 
 pub export fn Entity_CheckSlopedTileCollision(x: u16, y: u16) callconv(.c) bool {
+    return slopeBlocks(vars.sprite_tiletype.* -% 0x10, x, y);
+}
+
+/// Whether (x, y) is on the solid side of a diagonal wall, `slope` (0-3)
+/// saying which way it faces.
+pub fn slopeBlocks(slope: u8, x: u16, y: u16) bool {
     const a: u8 = @truncate(y & 7);
-    const r6: u8 = vars.sprite_tiletype.* -% 0x10;
-    const b: i8 = tables.kSlopedTile[@as(usize, r6) * 8 + (x & 7)];
+    const b: i8 = tables.kSlopedTile[@as(usize, slope) * 8 + (x & 7)];
     // C promotes both to int, so this is a signed comparison.
-    return if (r6 < 2) (@as(i32, b) >= @as(i32, a)) else (@as(i32, a) >= @as(i32, b));
+    return if (slope < 2) (@as(i32, b) >= @as(i32, a)) else (@as(i32, a) >= @as(i32, b));
 }
 
 // ---------------------------------------------------------------------------
