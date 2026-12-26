@@ -74,6 +74,10 @@ layout(set = 3, binding = 0) uniform Params {
     // Link's wake: each point he's left behind him swimming, where it is in
     // the world, how many frames ago, and how strong.
     vec4 wake[48];
+    // How much of a light's own color shows on what it lights fully; in a
+    // lit room, how dark the shadows of whoever's in it are, and how much
+    // of the room's own light helps a flame's past the art's colors.
+    vec4 tint;
     // As in light_map.frag.
     vec4 lights[kMaxLights * 2];
 };
@@ -575,11 +579,31 @@ void main() {
 
     if (m > 0.5 && m < 1.5) {
         // The light map's texels sit on SNES pixel centers.
-        vec3 light = texture(u_light, p * map.zw).rgb;
-        vec3 base = max(c - dark.rgb, vec3(0.0)) * look.w;
-        vec3 lit = base + c * min(light, vec3(1.0));
-        vec3 over = c * max(light - vec3(1.0), vec3(0.0)) * look.x;
-        c = min(lit, c) + over;
+        vec4 falling = texture(u_light, p * map.zw);
+        // Everyone's shadow falls across the floor, not up over whoever's
+        // standing on it (a sprite's pixels, the alpha's lowest bit clear).
+        float past = (maskAlpha(uv) & 1) == 0 ? 1.0 : falling.a;
+        vec3 light = falling.rgb * past;
+        // What the flames don't reach goes a little cold beside them, as
+        // far as the room's dimmed for them.
+        vec3 shade = look.w * mix(vec3(1.0), vec3(0.9, 0.98, 1.1), 1.0 - look.w);
+        vec3 base = max(c - dark.rgb, vec3(0.0)) * shade;
+        // All the light there is, as a share of the art's own.
+        vec3 all = base / max(c, vec3(0.004)) + light;
+        float top = max(all.r, max(all.g, all.b));
+        // Up to the art's own colors and a little past them, each channel
+        // for itself, which loses the light's color the brighter it gets;
+        // and the same with its color kept. Some of each.
+        vec3 strong = light + tint.z;
+        float strongest = max(strong.r, max(strong.g, strong.b));
+        vec3 plain = min(all, vec3(1.0)) + max(strong - vec3(1.0), vec3(0.0)) * look.x;
+        vec3 tinted = top > 1.0 ? all / top * (1.0 + max(strongest - 1.0, 0.0) * look.x) : all;
+        c *= mix(plain, tinted, tint.x);
+        // In a room that's lit there's so much light that the rest of it
+        // would fill the shadows in: taken off what's there, as far as
+        // there was light here to block.
+        float full = max(falling.r, max(falling.g, falling.b));
+        c *= 1.0 - tint.y * (1.0 - past) * full / (full + 0.25);
     }
 
     if (m > 0.5 && air.z > 0.0 && air.w > 0.0) {

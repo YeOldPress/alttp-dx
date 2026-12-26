@@ -22,6 +22,8 @@ const kMaxLights = lighting.kMaxGpuLights;
 const MapParams = extern struct {
     tex: [4]f32,
     look: [4]f32,
+    frame: [4]f32,
+    casters: [lighting.kMaxCasters][4]f32,
     lights: [kMaxLights * 2][4]f32,
 };
 
@@ -40,6 +42,7 @@ const ApplyParams = extern struct {
     air: [4]f32,
     blooms: [lighting.kMaxBlooms][4]f32,
     wake: [lighting.kMaxWake][4]f32,
+    tint: [4]f32,
     lights: [kMaxLights * 2][4]f32,
 };
 
@@ -49,9 +52,16 @@ pub var g_shadows: f32 = 0.85;
 pub var g_overbright: f32 = 0.35;
 /// How strong the flames' glow is.
 pub var g_glow: f32 = 1.0;
+/// How strongly the art's surface, its light parts raised and its dark lines
+/// sunken, catches the light on the side it comes from.
+pub var g_relief: f32 = 1.5;
+/// How much of a flame's color shows on what it lights fully, 0 to 1.
+pub var g_warmth: f32 = 0.5;
+/// How dark Link's shadow and everyone else's are in a lit room, 0 to 1.
+pub var g_figures: f32 = 0.75;
 
-/// Lighting Quality set to Simple: the light, without walls' shadows or the
-/// flames' glow.
+/// Lighting Quality set to Simple: the light, without shadows, the relief
+/// or the flames' glow.
 fn simple() bool {
     return config.g_config.lighting_quality == 1;
 }
@@ -77,8 +87,9 @@ var g_map_h: c_int = 0;
 var g_out: ?*c.SDL_Texture = null;
 var g_out_w: c_int = 0;
 var g_out_h: c_int = 0;
-/// The mask and light map the apply state was made with: its extra
-/// textures are fixed when it's made.
+/// The mask the light map's state was made with, and the mask and light map
+/// the apply state was: their extra textures are fixed when they're made.
+var g_map_bound: ?*c.SDL_Texture = null;
 var g_bound: [2]?*c.SDL_Texture = .{ null, null };
 var g_frame_count: u32 = 0;
 
@@ -122,7 +133,7 @@ pub fn init(r: *c.SDL_Renderer) void {
     const dev: *c.SDL_GPUDevice = @ptrCast(c.SDL_GetPointerProperty(c.SDL_GetRendererProperties(r), c.SDL_PROP_RENDERER_GPU_DEVICE_POINTER, null) orelse return);
     g_device = dev;
     g_formats = c.SDL_GetGPUShaderFormats(dev);
-    g_map_shader = makeShader(@embedFile("shaders/light_map.frag.spv"), @embedFile("shaders/light_map.frag.msl"), 1);
+    g_map_shader = makeShader(@embedFile("shaders/light_map.frag.spv"), @embedFile("shaders/light_map.frag.msl"), 2);
     g_apply_shader = makeShader(@embedFile("shaders/light_apply.frag.spv"), @embedFile("shaders/light_apply.frag.msl"), 3);
     g_nearest = makeSampler(c.SDL_GPU_FILTER_NEAREST);
     g_linear = makeSampler(c.SDL_GPU_FILTER_LINEAR);
@@ -130,18 +141,14 @@ pub fn init(r: *c.SDL_Renderer) void {
         destroy();
         return;
     }
-    var info = std.mem.zeroes(c.SDL_GPURenderStateCreateInfo);
-    info.fragment_shader = g_map_shader;
-    g_map_state = c.SDL_CreateGPURenderState(r, &info) orelse {
-        std.debug.print("Lighting shader: {s}\n", .{c.SDL_GetError()});
-        destroy();
-        return;
-    };
+    // Made with the mask at its smallest, to know now whether it can be.
+    const mask = ensure(r, &g_mask, &g_mask_w, &g_mask_h, 256, 224, c.SDL_PIXELFORMAT_ARGB8888, c.SDL_TEXTUREACCESS_STREAMING);
+    if (mask == null or mapState(r, mask.?) == null) destroy();
 }
 
 /// Whether the GPU can light frames.
 pub fn ready() bool {
-    return g_map_state != null;
+    return g_map_shader != null;
 }
 
 pub fn destroy() void {
@@ -150,6 +157,7 @@ pub fn destroy() void {
     if (g_map_state) |s| c.SDL_DestroyGPURenderState(s);
     g_apply_state = null;
     g_map_state = null;
+    g_map_bound = null;
     g_bound = .{ null, null };
     for ([_]*?*c.SDL_Texture{ &g_mask, &g_map, &g_out }) |t| {
         if (t.*) |tex| c.SDL_DestroyTexture(tex);
@@ -177,7 +185,12 @@ pub fn destroy() void {
 /// A texture this size and kind, made afresh when it changes.
 fn ensure(r: *c.SDL_Renderer, tex: *?*c.SDL_Texture, tw: *c_int, th: *c_int, w: c_int, h: c_int, format: c.SDL_PixelFormat, access: c.SDL_TextureAccess) ?*c.SDL_Texture {
     if (tex.* == null or tw.* != w or th.* != h) {
-        if (tex.*) |t| c.SDL_DestroyTexture(t);
+        if (tex.*) |t| {
+            // The new one may well land at the old one's address.
+            if (g_map_bound == t) g_map_bound = null;
+            if (g_bound[0] == t or g_bound[1] == t) g_bound = .{ null, null };
+            c.SDL_DestroyTexture(t);
+        }
         tex.* = c.SDL_CreateTexture(r, format, access, w, h);
         tw.* = w;
         th.* = h;
@@ -191,6 +204,27 @@ fn ensure(r: *c.SDL_Renderer, tex: *?*c.SDL_Texture, tw: *c_int, th: *c_int, w: 
 
 fn gpuTexture(t: *c.SDL_Texture) ?*c.SDL_GPUTexture {
     return @ptrCast(c.SDL_GetPointerProperty(c.SDL_GetTextureProperties(t), c.SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER, null));
+}
+
+/// The light map's state, made again when the mask it reads has been made
+/// afresh. It reads walls smoothly, for softer shadows.
+fn mapState(r: *c.SDL_Renderer, mask: *c.SDL_Texture) ?*c.SDL_GPURenderState {
+    if (g_map_state != null and g_map_bound == mask) return g_map_state;
+    if (g_map_state) |s| c.SDL_DestroyGPURenderState(s);
+    g_map_state = null;
+    const bindings = [1]c.SDL_GPUTextureSamplerBinding{
+        .{ .texture = gpuTexture(mask) orelse return null, .sampler = g_linear },
+    };
+    var info = std.mem.zeroes(c.SDL_GPURenderStateCreateInfo);
+    info.fragment_shader = g_map_shader;
+    info.num_sampler_bindings = bindings.len;
+    info.sampler_bindings = &bindings;
+    g_map_state = c.SDL_CreateGPURenderState(r, &info) orelse {
+        std.debug.print("Lighting shader: {s}\n", .{c.SDL_GetError()});
+        return null;
+    };
+    g_map_bound = mask;
+    return g_map_state;
 }
 
 /// The apply state, made again when the mask or light map it reads has
@@ -218,7 +252,7 @@ fn applyState(r: *c.SDL_Renderer, mask: *c.SDL_Texture, map: *c.SDL_Texture) ?*c
 fn packLights(f: *const lighting.GpuFrame) [kMaxLights * 2][4]f32 {
     var out = std.mem.zeroes([kMaxLights * 2][4]f32);
     for (f.lights[0..f.n], 0..) |l, i| {
-        out[i * 2] = .{ l.x, l.y, l.radius, l.glow_radius };
+        out[i * 2] = .{ l.x, l.y, if (l.carried) -l.radius else l.radius, l.glow_radius };
         out[i * 2 + 1] = .{ l.color[0], l.color[1], l.color[2], l.glow };
     }
     return out;
@@ -236,6 +270,7 @@ pub fn apply(r: *c.SDL_Renderer, frame: *c.SDL_Texture, tex_w: c_int, tex_h: c_i
     const mask = ensure(r, &g_mask, &g_mask_w, &g_mask_h, tex_w, tex_h, c.SDL_PIXELFORMAT_ARGB8888, c.SDL_TEXTUREACCESS_STREAMING) orelse return null;
     const map = ensure(r, &g_map, &g_map_w, &g_map_h, w, h, c.SDL_PIXELFORMAT_RGBA64_FLOAT, c.SDL_TEXTUREACCESS_TARGET) orelse return null;
     const out = ensure(r, &g_out, &g_out_w, &g_out_h, w * s, h * s, c.SDL_PIXELFORMAT_ARGB8888, c.SDL_TEXTUREACCESS_TARGET) orelse return null;
+    const map_state = mapState(r, mask) orelse return null;
     const state = applyState(r, mask, map) orelse return null;
 
     const area = c.SDL_Rect{ .x = 0, .y = 0, .w = w, .h = h };
@@ -255,17 +290,20 @@ pub fn apply(r: *c.SDL_Renderer, frame: *c.SDL_Texture, tex_w: c_int, tex_h: c_i
     _ = c.SDL_SetRenderTarget(r, map);
     const mp = MapParams{
         .tex = .{ fw, fh, 1 / fw, 1 / fh },
-        .look = .{ if (simple()) 0 else g_shadows, @floatFromInt(f.n), 0, 0 },
+        .look = .{ if (simple()) 0 else g_shadows, @floatFromInt(f.n), if (simple()) 0 else g_relief, @floatFromInt(f.ncasters) },
+        .frame = .{ mw, mh, 0, 0 },
+        .casters = casters: {
+            var list = std.mem.zeroes([lighting.kMaxCasters][4]f32);
+            @memcpy(list[0..f.ncasters], f.casters[0..f.ncasters]);
+            break :casters list;
+        },
         .lights = lights,
     };
-    _ = c.SDL_SetGPURenderStateFragmentUniforms(g_map_state, 0, &mp, @sizeOf(MapParams));
-    // Walls read smoothly here, for softer shadows; the second pass reads
-    // the mask through a sampler of its own.
-    _ = c.SDL_SetTextureScaleMode(mask, c.SDL_SCALEMODE_LINEAR);
-    // Its alpha is the heat over lava, not how much of it to draw.
-    _ = c.SDL_SetTextureBlendMode(mask, c.SDL_BLENDMODE_NONE);
-    _ = c.SDL_SetGPURenderState(r, g_map_state);
-    _ = c.SDL_RenderTexture(r, mask, &src, null);
+    _ = c.SDL_SetTextureBlendMode(frame, c.SDL_BLENDMODE_NONE);
+    _ = c.SDL_SetTextureScaleMode(frame, c.SDL_SCALEMODE_NEAREST);
+    _ = c.SDL_SetGPURenderStateFragmentUniforms(map_state, 0, &mp, @sizeOf(MapParams));
+    _ = c.SDL_SetGPURenderState(r, map_state);
+    _ = c.SDL_RenderTexture(r, frame, &src, null);
     _ = c.SDL_SetGPURenderState(r, null);
 
     // 2. The frame, lit, at the screen's size.
@@ -305,10 +343,9 @@ pub fn apply(r: *c.SDL_Renderer, frame: *c.SDL_Texture, tex_w: c_int, tex_h: c_i
             @memcpy(list[0..f.nwake], f.wake[0..f.nwake]);
             break :wake list;
         },
+        .tint = .{ if (simple()) g_warmth * 0.5 else g_warmth, if (simple() or f.ambient >= 1) 0 else g_figures, if (f.indoors and f.ambient < 1) f.ambient * 0.5 else 0, 0 },
         .lights = lights,
     };
-    _ = c.SDL_SetTextureBlendMode(frame, c.SDL_BLENDMODE_NONE);
-    _ = c.SDL_SetTextureScaleMode(frame, c.SDL_SCALEMODE_NEAREST);
     _ = c.SDL_SetGPURenderStateFragmentUniforms(state, 0, &ap, @sizeOf(ApplyParams));
     _ = c.SDL_SetGPURenderState(r, state);
     _ = c.SDL_RenderTexture(r, frame, &src, null);

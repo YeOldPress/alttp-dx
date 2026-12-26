@@ -20,6 +20,7 @@ struct Params
     float4 air;
     float4 blooms[8];
     float4 wake[48];
+    float4 tint;
     float4 lights[96];
 };
 
@@ -787,32 +788,60 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params& _122 [[buffe
     }
     if ((m > 0.5) && (m < 1.5))
     {
-        float3 light = u_light.sample(u_lightSmplr, (p * _122.map.zw)).xyz;
-        float3 base = fast::max(c - _122.dark.xyz, float3(0.0)) * _122.look.w;
-        float3 lit = base + (c * fast::min(light, float3(1.0)));
-        float3 over = (c * fast::max(light - float3(1.0), float3(0.0))) * _122.look.x;
-        c = fast::min(lit, c) + over;
+        float4 falling = u_light.sample(u_lightSmplr, (p * _122.map.zw));
+        float2 param_19 = uv;
+        float _2613;
+        if ((maskAlpha(param_19, u_mask, u_maskSmplr) & 1) == 0)
+        {
+            _2613 = 1.0;
+        }
+        else
+        {
+            _2613 = falling.w;
+        }
+        float past = _2613;
+        float3 light = falling.xyz * past;
+        float3 shade = mix(float3(1.0), float3(0.89999997615814208984375, 0.980000019073486328125, 1.10000002384185791015625), float3(1.0 - _122.look.w)) * _122.look.w;
+        float3 base = fast::max(c - _122.dark.xyz, float3(0.0)) * shade;
+        float3 _all = (base / fast::max(c, float3(0.0040000001899898052215576171875))) + light;
+        float top = fast::max(_all.x, fast::max(_all.y, _all.z));
+        float3 strong = light + float3(_122.tint.z);
+        float strongest = fast::max(strong.x, fast::max(strong.y, strong.z));
+        float3 plain = fast::min(_all, float3(1.0)) + (fast::max(strong - float3(1.0), float3(0.0)) * _122.look.x);
+        float3 _2690;
+        if (top > 1.0)
+        {
+            _2690 = (_all / float3(top)) * (1.0 + (fast::max(strongest - 1.0, 0.0) * _122.look.x));
+        }
+        else
+        {
+            _2690 = _all;
+        }
+        float3 tinted = _2690;
+        c *= mix(plain, tinted, float3(_122.tint.x));
+        float full = fast::max(falling.x, fast::max(falling.y, falling.z));
+        c *= (1.0 - (((_122.tint.y * (1.0 - past)) * full) / (full + 0.25)));
     }
-    bool _2640 = m > 0.5;
-    bool _2646;
-    if (_2640)
+    bool _2739 = m > 0.5;
+    bool _2745;
+    if (_2739)
     {
-        _2646 = _122.air.z > 0.0;
+        _2745 = _122.air.z > 0.0;
     }
     else
     {
-        _2646 = _2640;
+        _2745 = _2739;
     }
-    bool _2652;
-    if (_2646)
+    bool _2751;
+    if (_2745)
     {
-        _2652 = _122.air.w > 0.0;
+        _2751 = _122.air.w > 0.0;
     }
     else
     {
-        _2652 = _2646;
+        _2751 = _2745;
     }
-    if (_2652)
+    if (_2751)
     {
         float near = 0.0;
         for (int i_1 = 0; i_1 < 8; i_1++)
@@ -826,23 +855,23 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params& _122 [[buffe
         }
         if (near > 0.02999999932944774627685546875)
         {
-            float2 param_19 = p;
-            float3 param_20 = c;
-            float param_21 = near;
-            c = bloom(param_19, param_20, param_21, _122, u_mask, u_maskSmplr, u_frame, u_frameSmplr);
+            float2 param_20 = p;
+            float3 param_21 = c;
+            float param_22 = near;
+            c = bloom(param_20, param_21, param_22, _122, u_mask, u_maskSmplr, u_frame, u_frameSmplr);
         }
     }
-    bool _2714 = m > 0.5;
-    bool _2720;
-    if (_2714)
+    bool _2813 = m > 0.5;
+    bool _2819;
+    if (_2813)
     {
-        _2720 = _122.look.y > 0.0;
+        _2819 = _122.look.y > 0.0;
     }
     else
     {
-        _2720 = _2714;
+        _2819 = _2813;
     }
-    if (_2720)
+    if (_2819)
     {
         float3 glow = float3(0.0);
         int n = int(_122.dark.w);
@@ -854,17 +883,17 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params& _122 [[buffe
             }
             float4 a_2 = _122.lights[i_2 * 2];
             float4 b_2 = _122.lights[(i_2 * 2) + 1];
-            bool _2756 = a_2.w <= 0.0;
-            bool _2763;
-            if (!_2756)
+            bool _2855 = a_2.w <= 0.0;
+            bool _2862;
+            if (!_2855)
             {
-                _2763 = b_2.w <= 0.0;
+                _2862 = b_2.w <= 0.0;
             }
             else
             {
-                _2763 = _2756;
+                _2862 = _2855;
             }
-            if (_2763)
+            if (_2862)
             {
                 continue;
             }
@@ -883,22 +912,22 @@ fragment main0_out main0(main0_in in [[stage_in]], constant Params& _122 [[buffe
     {
         c *= float3(1.0299999713897705078125, 1.0, 0.959999978542327880859375);
     }
-    bool _2834 = m > 0.5;
-    bool _2840;
-    if (_2834)
+    bool _2933 = m > 0.5;
+    bool _2939;
+    if (_2933)
     {
-        _2840 = _122.weather.x > 0.0;
+        _2939 = _122.weather.x > 0.0;
     }
     else
     {
-        _2840 = _2834;
+        _2939 = _2933;
     }
-    if (_2840)
+    if (_2939)
     {
         c = mix(c, fast::max(c, float3(0.85000002384185791015625, 0.89999997615814208984375, 1.0)), float3(_122.weather.x));
     }
-    float2 param_22 = floor(gl_FragCoord.xy);
-    c += float3((_noise(param_22, _122) - 0.5) / 255.0);
+    float2 param_23 = floor(gl_FragCoord.xy);
+    c += float3((_noise(param_23, _122) - 0.5) / 255.0);
     out.o_color = float4(fast::clamp(c, float3(0.0), float3(1.0)), 1.0);
     return out;
 }
