@@ -77,6 +77,42 @@ pub fn appImageFolder() []const u8 {
     return std.fs.path.dirname(std.mem.span(image)) orelse "";
 }
 
+/// The user's own folders a ROM is likely to be in, for when it isn't beside
+/// the game: a launcher that wraps the AppImage may keep it somewhere the
+/// player never sees. Only on Linux. macOS asks the player's permission
+/// before a program looks in these, and dragging works there anyway.
+pub fn userFolders(buf: *[4][]const u8) []const []const u8 {
+    if (builtin.os.tag != .linux) return buf[0..0];
+    const home = if (c.SDL_GetUserFolder(c.SDL_FOLDER_HOME)) |h| std.mem.span(h) else "";
+    buf.* = .{
+        userFolder(c.SDL_FOLDER_DOWNLOADS, home, "Downloads", &g_downloads_buf),
+        userFolder(c.SDL_FOLDER_DESKTOP, home, "Desktop", &g_desktop_buf),
+        userFolder(c.SDL_FOLDER_DOCUMENTS, home, "Documents", &g_documents_buf),
+        home,
+    };
+    return buf;
+}
+
+var g_downloads_buf: [1024]u8 = undefined;
+var g_desktop_buf: [1024]u8 = undefined;
+var g_documents_buf: [1024]u8 = undefined;
+
+/// One of the user's folders, by its usual name in `home` when the desktop
+/// hasn't been set up to say where it is, or "" when there's no telling.
+fn userFolder(kind: c.SDL_Folder, home: []const u8, name: []const u8, buf: []u8) []const u8 {
+    if (c.SDL_GetUserFolder(kind)) |folder| return std.mem.span(folder);
+    if (home.len == 0) return "";
+    return std.fmt.bufPrint(buf, "{s}{s}", .{ home, name }) catch "";
+}
+
+/// Where a file picker should open, or null to leave it to the system. Left
+/// to itself on Linux, the desktop's portal may open somewhere it can't read
+/// and hang there (issue #23).
+pub fn pickerFolder() [*c]const u8 {
+    if (builtin.os.tag != .linux) return null;
+    return c.SDL_GetUserFolder(c.SDL_FOLDER_HOME);
+}
+
 // ------------------------------------------------------------------- tests
 
 const testing = std.testing;

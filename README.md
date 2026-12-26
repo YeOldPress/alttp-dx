@@ -151,7 +151,8 @@ the game now, and the old download can go.
 1. Download the game for your platform and start it.
 2. Give it your ROM (`.sfc`) when it asks: press **Browse** to pick it, or
    drag it onto the window. Put it in the same folder as the AppImage (or the
-   game, on Windows) and it's found for you, whatever it's called. The game
+   game, on Windows) and it's found for you, whatever it's called. On Linux,
+   your Downloads, Desktop, Documents and home folders work too. The game
    builds its assets from it once and checks them every time after that. It
    takes the US ROM, whose SHA-256 is
    `66871d66be19ad2c34c927d6b14cd8eb6fc3181965b6e517cb361f7316009cfb`, or the

@@ -1573,9 +1573,9 @@ const kZipFilters = [_]c.SDL_DialogFileFilter{.{ .name = "MSU-1 pack", .pattern 
 fn openMsuPicker(window: *c.SDL_Window, zip: bool) void {
     if (g_msu_pick_lock == null) g_msu_pick_lock = c.SDL_CreateMutex();
     if (zip) {
-        c.SDL_ShowOpenFileDialog(msuPickCallback, null, window, &kZipFilters, kZipFilters.len, null, false);
+        c.SDL_ShowOpenFileDialog(msuPickCallback, null, window, &kZipFilters, kZipFilters.len, find_rom.pickerFolder(), false);
     } else {
-        c.SDL_ShowOpenFolderDialog(msuPickCallback, null, window, null, false);
+        c.SDL_ShowOpenFolderDialog(msuPickCallback, null, window, find_rom.pickerFolder(), false);
     }
 }
 
@@ -1591,8 +1591,13 @@ fn romChoices() *const [2][]const u8 {
 const RomPick = union(enum) { path: [:0]u8, no_picker };
 var g_rom_pick: ?RomPick = null;
 
+/// A ROM picker was opened and hasn't answered, not even to say it was
+/// cancelled. One that crashes never does.
+var g_rom_picker_open: std.atomic.Value(bool) = .init(false);
+
 fn romPickCallback(userdata: ?*anyopaque, filelist: [*c]const [*c]const u8, filter: c_int) callconv(.c) void {
     _ = .{ userdata, filter };
+    g_rom_picker_open.store(false, .release);
     const answer: RomPick = if (filelist == null) failed: {
         // Some Linux setups have neither a desktop portal nor zenity.
         std.debug.print("No file picker: {s}\n", .{c.SDL_GetError()});
@@ -1611,7 +1616,9 @@ const kRomFilters = [_]c.SDL_DialogFileFilter{
 
 fn openRomPicker(window: *c.SDL_Window) void {
     if (g_msu_pick_lock == null) g_msu_pick_lock = c.SDL_CreateMutex();
-    c.SDL_ShowOpenFileDialog(romPickCallback, null, window, &kRomFilters, kRomFilters.len, null, false);
+    // Before the call, since it can answer from inside it.
+    g_rom_picker_open.store(true, .release);
+    c.SDL_ShowOpenFileDialog(romPickCallback, null, window, &kRomFilters, kRomFilters.len, find_rom.pickerFolder(), false);
 }
 
 /// The ROM dialog's answer, once it's come. The caller frees a path.
@@ -1642,7 +1649,7 @@ const kRaceFilters = [_]c.SDL_DialogFileFilter{.{ .name = "Race seed", .pattern 
 
 fn openRacePicker(window: *c.SDL_Window) void {
     if (g_msu_pick_lock == null) g_msu_pick_lock = c.SDL_CreateMutex();
-    c.SDL_ShowOpenFileDialog(racePickCallback, null, window, &kRaceFilters, kRaceFilters.len, null, false);
+    c.SDL_ShowOpenFileDialog(racePickCallback, null, window, &kRaceFilters, kRaceFilters.len, find_rom.pickerFolder(), false);
 }
 
 fn takeRacePick() ?[:0]u8 {
@@ -3731,11 +3738,17 @@ fn findRom(buf: []u8) ?[:0]const u8 {
 /// not only once, since a ROM may have been put there since.
 fn lookForRom(alloc: std.mem.Allocator) void {
     if (g_rom_path) |path| if (fileio.exists(path.ptr)) return;
+    var user_buf: [4][]const u8 = undefined;
     g_rom_path = findRom(&g_rom_buf) orelse
-        find_rom.search(alloc, &.{ ".", g_start_dir, find_rom.appImageFolder() }, &g_rom_buf);
+        find_rom.search(alloc, &.{ ".", g_start_dir, find_rom.appImageFolder() }, &g_rom_buf) orelse
+        find_rom.search(alloc, find_rom.userFolders(&user_buf), &g_rom_buf);
 }
 
-const kNoPicker = "NO PICKER - PUT ROM BESIDE THE GAME";
+/// Where to put a ROM that can't be picked, which is somewhere lookForRom
+/// looks.
+const kNoPicker = if (builtin.os.tag == .linux) "NO PICKER - PUT ROM IN DOWNLOADS" else "NO PICKER - PUT ROM BESIDE THE GAME";
+/// The same for a picker that opened, as far as anyone can tell.
+const kPickerStuck = if (builtin.os.tag == .linux) "NO PICKER? PUT ROM IN DOWNLOADS" else "NO PICKER? PUT ROM BESIDE THE GAME";
 
 /// A file's name cut to what a line of the retro dialog holds. The debug font
 /// is ASCII, so anything else in the name is a question mark.
@@ -4641,7 +4654,12 @@ pub fn run(alloc: std.mem.Allocator) !Outcome {
                 assets = checkAssets(alloc);
                 if (modal == .rom and assets.playable()) modal = .none;
             },
-            .no_picker => status = kNoPicker,
+            .no_picker => {
+                const had = g_rom_path != null;
+                lookForRom(alloc);
+                if (!had and g_rom_path != null) g_rom_choice = 0;
+                status = if (!had and g_rom_path != null) "" else kNoPicker;
+            },
         };
 
         // The ROM question has just gone up: see what's lying about first.
@@ -4742,8 +4760,18 @@ pub fn run(alloc: std.mem.Allocator) !Outcome {
                         } else if (!found and g_rom_choice == 1) {
                             modal = .none;
                         } else {
-                            status = "";
-                            openRomPicker(window);
+                            // The last picker never answered, so it may have
+                            // died. Say what else works, and see if it's been
+                            // done, before trying another.
+                            const stuck = g_rom_picker_open.load(.acquire);
+                            if (stuck) lookForRom(alloc);
+                            if (!found and g_rom_path != null) {
+                                g_rom_choice = 0;
+                                status = "";
+                            } else {
+                                status = if (stuck) kPickerStuck else "";
+                                openRomPicker(window);
+                            }
                         }
                     }
                     if (back) modal = .none;
@@ -5796,6 +5824,7 @@ test "the on-screen strings fit the window" {
         "COULD NOT SAVE",
         "COULD NOT WRITE ASSETS",
         kNoPicker,
+        kPickerStuck,
         "NEED zelda3.sfc TO BUILD ASSETS",
         "NOT A .SFC FILE",
         "NOT THE US OR JAPANESE ROM",

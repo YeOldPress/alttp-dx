@@ -12,6 +12,7 @@
 //! window keeps drawing while a build takes its time. Paths come from the
 //! system's own file dialogs, or from dropping a file on the window.
 const std = @import("std");
+const find_rom = @import("find_rom.zig");
 const c = @import("sdl.zig").c;
 const ops = @import("tools_ops.zig");
 const kit = @import("menu_kit.zig");
@@ -267,12 +268,12 @@ fn openDialog(window_opt: ?*c.SDL_Window, field: Field) void {
     const filters: []const c.SDL_DialogFileFilter = switch (field) {
         .rom, .lang_rom => &kRomFilters,
         .out => return c.SDL_ShowSaveFileDialog(dialogCallback, userdata, window, &kDatFilters, kDatFilters.len, null),
-        .folder => return c.SDL_ShowOpenFolderDialog(dialogCallback, userdata, window, null, false),
+        .folder => return c.SDL_ShowOpenFolderDialog(dialogCallback, userdata, window, find_rom.pickerFolder(), false),
         .zspr => &kZsprFilters,
         .snapshot => &kSavFilters,
         .dialogue => &kTxtFilters,
     };
-    c.SDL_ShowOpenFileDialog(dialogCallback, userdata, window, filters.ptr, @intCast(filters.len), null, false);
+    c.SDL_ShowOpenFileDialog(dialogCallback, userdata, window, filters.ptr, @intCast(filters.len), find_rom.pickerFolder(), false);
 }
 
 // ----------------------------------------------------------------- the state
