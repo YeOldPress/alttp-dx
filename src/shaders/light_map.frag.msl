@@ -9,6 +9,8 @@ struct Params
 {
     float4 tex;
     float4 look;
+    float4 frame;
+    float4 casters[16];
     float4 lights[96];
 };
 
@@ -23,7 +25,59 @@ struct main0_in
 };
 
 static inline __attribute__((always_inline))
-float ray(thread const float2& p, thread const float2& l, texture2d<float> u_mask, sampler u_maskSmplr, constant Params& _83)
+float topOfWall(thread const int2& i, texture2d<float> u_mask, sampler u_maskSmplr)
+{
+    float g = u_mask.read(uint2(i), 0).y;
+    float _92;
+    if (g > 0.60000002384185791015625)
+    {
+        _92 = fast::clamp((1.0 - g) * 2.6840000152587890625, 0.0, 1.0);
+    }
+    else
+    {
+        _92 = 0.0;
+    }
+    return _92;
+}
+
+static inline __attribute__((always_inline))
+float height(thread const int2& i, constant Params& _60, texture2d<float> u_frame, sampler u_frameSmplr)
+{
+    float3 c = u_frame.read(uint2(clamp(i, int2(0), int2(_60.frame.xy) - int2(1))), 0).xyz;
+    return dot(c, float3(0.300000011920928955078125, 0.550000011920928955078125, 0.1500000059604644775390625));
+}
+
+static inline __attribute__((always_inline))
+float2 lean(thread const int2& i, constant Params& _60, texture2d<float> u_frame, sampler u_frameSmplr)
+{
+    int2 param = i + int2(-1);
+    float a = height(param, _60, u_frame, u_frameSmplr);
+    int2 param_1 = i + int2(0, -1);
+    float b = height(param_1, _60, u_frame, u_frameSmplr);
+    int2 param_2 = i + int2(1, -1);
+    float c = height(param_2, _60, u_frame, u_frameSmplr);
+    int2 param_3 = i + int2(-1, 0);
+    float d = height(param_3, _60, u_frame, u_frameSmplr);
+    int2 param_4 = i + int2(1, 0);
+    float e = height(param_4, _60, u_frame, u_frameSmplr);
+    int2 param_5 = i + int2(-1, 1);
+    float f = height(param_5, _60, u_frame, u_frameSmplr);
+    int2 param_6 = i + int2(0, 1);
+    float g = height(param_6, _60, u_frame, u_frameSmplr);
+    int2 param_7 = i + int2(1);
+    float h = height(param_7, _60, u_frame, u_frameSmplr);
+    return float2(((((c + (2.0 * e)) + h) - a) - (2.0 * d)) - f, ((((f + (2.0 * g)) + h) - a) - (2.0 * b)) - c) * 0.25;
+}
+
+static inline __attribute__((always_inline))
+float solidAt(thread const float2& p, texture2d<float> u_mask, sampler u_maskSmplr, constant Params& _60)
+{
+    float g = u_mask.sample(u_maskSmplr, (p * _60.tex.zw)).y;
+    return fast::min(g + (fast::max(g - 0.5, 0.0) * 3.0), 1.0);
+}
+
+static inline __attribute__((always_inline))
+float ray(thread const float2& p, thread const float2& l, texture2d<float> u_mask, sampler u_maskSmplr, constant Params& _60)
 {
     float2 d = l - p;
     float len = length(d);
@@ -35,10 +89,12 @@ float ray(thread const float2& p, thread const float2& l, texture2d<float> u_mas
     float2 _step = d / float2(float(steps));
     float through = 1.0;
     float run = 1.0;
-    bool out_in_open = false;
+    float2 param = p;
+    bool out_in_open = solidAt(param, u_mask, u_maskSmplr, _60) <= 0.25;
     for (int s = 1; s < steps; s++)
     {
-        float solid = u_mask.sample(u_maskSmplr, ((p + (_step * float(s))) * _83.tex.zw)).y;
+        float2 param_1 = p + (_step * float(s));
+        float solid = solidAt(param_1, u_mask, u_maskSmplr, _60);
         if (solid > 0.25)
         {
             if (out_in_open)
@@ -61,9 +117,9 @@ float ray(thread const float2& p, thread const float2& l, texture2d<float> u_mas
 }
 
 static inline __attribute__((always_inline))
-float reach(thread const float2& p, thread const float2& l, texture2d<float> u_mask, sampler u_maskSmplr, constant Params& _83)
+float reach(thread const float2& p, thread const float2& l, texture2d<float> u_mask, sampler u_maskSmplr, constant Params& _60)
 {
-    if (_83.look.x <= 0.0)
+    if (_60.look.x <= 0.0)
     {
         return 1.0;
     }
@@ -73,42 +129,160 @@ float reach(thread const float2& p, thread const float2& l, texture2d<float> u_m
     {
         return 1.0;
     }
-    float2 side = (float2(-d.y, d.x) / float2(len)) * 3.5;
+    float2 side = (float2(-d.y, d.x) / float2(len)) * 5.0;
     float2 param = p;
     float2 param_1 = l - side;
+    float a = ray(param, param_1, u_mask, u_maskSmplr, _60);
     float2 param_2 = p;
     float2 param_3 = l;
+    float b = ray(param_2, param_3, u_mask, u_maskSmplr, _60);
     float2 param_4 = p;
     float2 param_5 = l + side;
-    float through = ((ray(param, param_1, u_mask, u_maskSmplr, _83) + (ray(param_2, param_3, u_mask, u_maskSmplr, _83) * 2.0)) + ray(param_4, param_5, u_mask, u_maskSmplr, _83)) * 0.25;
-    return mix(1.0, through, _83.look.x);
+    float c = ray(param_4, param_5, u_mask, u_maskSmplr, _60);
+    float through = ((a + b) + c) / 3.0;
+    if ((fast::max(a, fast::max(b, c)) - fast::min(a, fast::min(b, c))) > 0.0199999995529651641845703125)
+    {
+        float2 param_6 = p;
+        float2 param_7 = l - (side * 0.75);
+        float2 param_8 = p;
+        float2 param_9 = l - (side * 0.5);
+        float2 param_10 = p;
+        float2 param_11 = l - (side * 0.25);
+        float2 param_12 = p;
+        float2 param_13 = l + (side * 0.25);
+        float2 param_14 = p;
+        float2 param_15 = l + (side * 0.5);
+        float2 param_16 = p;
+        float2 param_17 = l + (side * 0.75);
+        through = (((((((((a * 0.5) + b) + (c * 0.5)) + ray(param_6, param_7, u_mask, u_maskSmplr, _60)) + ray(param_8, param_9, u_mask, u_maskSmplr, _60)) + ray(param_10, param_11, u_mask, u_maskSmplr, _60)) + ray(param_12, param_13, u_mask, u_maskSmplr, _60)) + ray(param_14, param_15, u_mask, u_maskSmplr, _60)) + ray(param_16, param_17, u_mask, u_maskSmplr, _60)) / 8.0;
+    }
+    return mix(1.0, through, _60.look.x);
 }
 
-fragment main0_out main0(main0_in in [[stage_in]], constant Params& _83 [[buffer(0)]], texture2d<float> u_mask [[texture(0)]], sampler u_maskSmplr [[sampler(0)]])
+static inline __attribute__((always_inline))
+float past(thread const float2& p, thread const float2& l, thread const bool& carried, constant Params& _60)
 {
-    main0_out out = {};
-    float2 p = in.v_uv * _83.tex.xy;
-    float3 light = float3(0.0);
-    int n = int(_83.look.y);
-    for (int i = 0; i < 48; i++)
+    float2 g = l + float2(0.0, 6.0);
+    float2 d = p - g;
+    float len = length(d);
+    if (len < 1.0)
     {
-        if (i >= n)
+        return 1.0;
+    }
+    float2 dir = d / float2(len);
+    float through = 1.0;
+    int _357 = int(carried);
+    for (int i = _357; i < 16; i++)
+    {
+        if (float(i) >= _60.look.w)
         {
             break;
         }
-        float4 a = _83.lights[i * 2];
-        float4 b = _83.lights[(i * 2) + 1];
-        float t = length(p - a.xy) / a.z;
+        float4 k = _60.casters[i];
+        float2 to = k.xy - g;
+        if (k.z < 0.0)
+        {
+            float away = length(to);
+            float2 at = to * (1.0 + (fast::min(away * 0.25, 5.0) / fast::max(away, 1.0)));
+            float r = length((d - at) / float2(-k.z, (-k.z) * 0.60000002384185791015625));
+            through *= (1.0 - (0.699999988079071044921875 * (1.0 - smoothstep(0.300000011920928955078125, 1.25, r))));
+            continue;
+        }
+        float along = dot(to, dir);
+        bool _435 = along <= 0.0;
+        bool _445;
+        if (!_435)
+        {
+            _445 = along >= (len + k.z);
+        }
+        else
+        {
+            _445 = _435;
+        }
+        if (_445)
+        {
+            continue;
+        }
+        float off = abs((to.x * dir.y) - (to.y * dir.x));
+        float beyond = fast::clamp(1.0 - (along / len), 0.0, 1.0);
+        float soft = 1.0 + (4.0 * beyond);
+        float cover = 1.0 - smoothstep(k.z - soft, k.z + soft, off);
+        if (cover <= 0.0)
+        {
+            continue;
+        }
+        float high = 26.0 * beyond;
+        cover *= (smoothstep(k.w - 2.0, k.w + 1.0, high + 1.0) * (1.0 - smoothstep(k.w + 11.0, k.w + 20.0, high)));
+        cover *= (smoothstep(-k.z, 1.0, len - along) * smoothstep(5.0, 13.0, length(to)));
+        through *= (1.0 - (cover * 0.800000011920928955078125));
+    }
+    return through;
+}
+
+fragment main0_out main0(main0_in in [[stage_in]], constant Params& _60 [[buffer(0)]], texture2d<float> u_frame [[texture(0)]], texture2d<float> u_mask [[texture(1)]], sampler u_frameSmplr [[sampler(0)]], sampler u_maskSmplr [[sampler(1)]])
+{
+    main0_out out = {};
+    float2 p = in.v_uv * _60.tex.xy;
+    int2 i = int2(p);
+    float3 light = float3(0.0);
+    float _all = 0.0;
+    float got = 0.0;
+    bool sprite = (int((u_mask.read(uint2(i), 0).w * 255.0) + 0.5) & 1) == 0;
+    int2 param = i;
+    float below = 1.0 - topOfWall(param, u_mask, u_maskSmplr);
+    float2 _681;
+    if (_60.look.z > 0.0)
+    {
+        int2 param_1 = i;
+        _681 = (lean(param_1, _60, u_frame, u_frameSmplr) * _60.look.z) * (sprite ? 0.5 : 1.0);
+    }
+    else
+    {
+        _681 = float2(0.0);
+    }
+    float2 slope = _681;
+    int n = int(_60.look.y);
+    float _805;
+    for (int j = 0; j < 48; j++)
+    {
+        if (j >= n)
+        {
+            break;
+        }
+        float4 a = _60.lights[j * 2];
+        float4 b = _60.lights[(j * 2) + 1];
+        float2 d = a.xy - p;
+        float t = length(d) / abs(a.z);
         if (t >= 1.0)
         {
             continue;
         }
-        float k = 1.0 - ((t * t) * (3.0 - (2.0 * t)));
-        float2 param = p;
-        float2 param_1 = a.xy;
-        light += ((b.xyz * k) * reach(param, param_1, u_mask, u_maskSmplr, _83));
+        float k = (1.0 - ((t * t) * (3.0 - (2.0 * t)))) * below;
+        if (k <= 0.00200000009499490261077880859375)
+        {
+            continue;
+        }
+        float facing = fast::clamp(1.0 - (dot(slope, d) / 26.0), 0.60000002384185791015625, 1.60000002384185791015625);
+        float2 param_2 = p;
+        float2 param_3 = a.xy;
+        k *= (facing * reach(param_2, param_3, u_mask, u_maskSmplr, _60));
+        float bright = k * fast::max(b.x, fast::max(b.y, b.z));
+        light += (b.xyz * k);
+        _all += bright;
+        if ((_60.look.x > 0.0) && (bright > 0.00200000009499490261077880859375))
+        {
+            float2 param_4 = p;
+            float2 param_5 = a.xy;
+            bool param_6 = a.z < 0.0;
+            _805 = bright * past(param_4, param_5, param_6, _60);
+        }
+        else
+        {
+            _805 = bright;
+        }
+        got += _805;
     }
-    out.o_color = float4(light, 1.0);
+    out.o_color = float4(light, (got + 0.00999999977648258209228515625) / (_all + 0.00999999977648258209228515625));
     return out;
 }
 

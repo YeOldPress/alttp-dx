@@ -36,6 +36,7 @@ const main_mod = @import("main.zig");
 const features = @import("features.zig");
 const sprite_tables = @import("sprite_main_tables.zig");
 const dungeon_wide = @import("dungeon_wide.zig");
+const collision = @import("sprite_tables.zig");
 
 const kMaxWidth = 256 + 2 * snes_pkg.ppu_types.kPpuExtraLeftRight;
 const kMaxHeight = 240;
@@ -92,6 +93,9 @@ pub const Light = struct {
     color: [3]f32,
     glow_radius: f32 = 0,
     glow: f32 = 0,
+    /// Held up by Link: it throws everyone's shadow but his own, which would
+    /// put the ground behind him, that the game's own cone lights, in the dark.
+    carried: bool = false,
 };
 
 /// What a pixel of the mask says: 1, the room's darkness covers it; 2, it's
@@ -157,8 +161,12 @@ pub const GpuFrame = struct {
     /// world, how many frames ago, and how hard he was going.
     wake: [kMaxWake][4]f32 = undefined,
     nwake: usize = 0,
+    /// Who stands in the light and throws a shadow: where each one's feet are
+    /// on the frame, half how wide it is, and how far off the ground.
+    casters: [kMaxCasters][4]f32 = undefined,
+    ncasters: usize = 0,
     /// A pixel a u32, `width` to a row: the mask's value in red, solid
-    /// ground in green, as light_map.frag reads them, and the water in blue
+    /// ground in green (packSolid), as light_map.frag reads them, and the water in blue
     /// (254 deep, 140 shallow, 200 see-through, odd in the water's own
     /// colors) for light_apply.frag; in alpha, 255 less how hot the air is
     /// over lava, and its lowest bit clear for a sprite.
@@ -469,6 +477,9 @@ pub fn endFrame(ppu: *Ppu, pixels: [*]u8, pitch: usize, height: usize) void {
     } else {
         g_mood_ambient = 1;
     }
+    // The walls first: the lantern's held clear of them.
+    const walled = g_mode == .dark or g_mode == .mood;
+    if (walled) noteWalls();
     var lights: [kMaxGathered]Light = undefined;
     const gathered = switch (g_mode) {
         .plain => 0,
@@ -487,7 +498,9 @@ pub fn endFrame(ppu: *Ppu, pixels: [*]u8, pitch: usize, height: usize) void {
         .storm => kStormAmbient,
         else => 1,
     };
+    g_walls_on = walled and n != 0;
     if (!g_gpu) {
+        if (g_walls_on) markVoid(width, height, ppu.extraLeftRight);
         if (g_mode != .plain) relight(pixels, pitch, width, height, dark, amb, lights[0..n]);
         if (flash() > 0) flashCpu(pixels, pitch, width, height, flash());
         particles.drawCpu(pixels, pitch, .{
@@ -536,6 +549,7 @@ pub fn endFrame(ppu: *Ppu, pixels: [*]u8, pitch: usize, height: usize) void {
     if (g_shock_on) packShocks(&g_gpu_frame);
     packWake(&g_gpu_frame);
     g_gpu_frame.nblooms = findBlooms(ppu.extraLeftRight, &g_gpu_frame.blooms);
+    if (n != 0) g_gpu_frame.ncasters = findCasters(ppu.extraLeftRight, &g_gpu_frame.casters);
     g_gpu_pending = true;
 }
 
@@ -703,6 +717,112 @@ fn inRoom(room: i32, x: i32, y: i32) bool {
     return x >= rx and x < rx + 512 and y >= ry and y < ry + 512;
 }
 
+/// The room's tile attributes, the lower layer's 64x64 and then the
+/// upper's. On the way into a room the game works them out from its tiles a
+/// strip a frame, for most of a scroll: till it's done, the rest of the
+/// table's still the last room's, so they're worked out here all at once.
+fn roomAttrs() *const [2 * 64 * 64]u8 {
+    if (!roomLoading()) return vars.dung_bg2_attr_table[0 .. 2 * 64 * 64];
+    nextRoomAttrs(vars.dung_bg2[0 .. 2 * 64 * 64], vars.attributes_for_tile[0..0x400], &g_next_attrs);
+    putSteps(&g_next_attrs);
+    return &g_next_attrs;
+}
+var g_next_attrs: [2 * 64 * 64]u8 = undefined;
+
+/// Whether the room's drawn, but the game's not done with its attributes
+/// (Dungeon_LoadAttribute_Selectable): through a door, up or down stairs,
+/// a fall, or a warp tile, each from its own step on.
+fn roomLoading() bool {
+    if (vars.main_module_index.* != 7 or vars.overworld_map_state.* >= 3) return false;
+    const from: u8 = switch (vars.submodule_index.*) {
+        2 => 2,
+        6, 17, 18, 19, 21 => 3,
+        7 => 6,
+        14 => 7,
+        else => return false,
+    };
+    return vars.subsubmodule_index.* >= from;
+}
+
+/// A room's tile attributes from its tiles, as Dungeon_LoadBasicAttribute_full
+/// has them.
+pub fn nextRoomAttrs(tiles: *align(1) const [2 * 64 * 64]u16, attr_of: *const [0x400]u8, out: *[2 * 64 * 64]u8) void {
+    for (out, tiles) |*o, t| {
+        const a = attr_of[t & 0x3ff];
+        o.* = if (a >= 0x10 and a < 0x1c) a | @as(u8, @intCast(t >> 14)) else a;
+    }
+}
+
+/// A short flight of steps within a room, 4x4 tiles, as the game's last pass
+/// over the attributes (Dungeon_LoadObjectAttribute) puts it in, on the lower
+/// layer and the upper. Till then the middle of any of them is down as deep
+/// water on the upper one, in the driest of rooms.
+const Steps = struct { lo: [4]Row = @splat(asis), hi: [4]Row = @splat(asis) };
+const Row = [4]u8;
+/// Left as it is.
+const kAsIs = 0xff;
+const asis: Row = @splat(kAsIs);
+const kSteps = 0x1f;
+/// Going up to the north, and to the south.
+const kStepsNorth = Steps{
+    .lo = .{ .{ 2, 0, 0, 2 }, .{ 1, kSteps, kSteps, 1 }, .{ kAsIs, kSteps, kSteps, kAsIs }, asis },
+    .hi = .{ asis, .{ kAsIs, kSteps, kSteps, kAsIs }, .{ 1, kSteps, kSteps, 1 }, .{ 2, 0, 0, 2 } },
+};
+const kStepsSouth = Steps{ .lo = kStepsNorth.hi, .hi = kStepsNorth.lo };
+/// The ones down into Swamp Palace's water, and the ladders out of it.
+const kStepsWet = Steps{
+    .lo = .{ .{ 3, 10, 10, 3 }, .{ 3, 8, 8, 3 }, asis, asis },
+    .hi = .{ .{ 3, 10, 10, 3 }, asis, asis, asis },
+};
+const kStepsWetNorth = Steps{
+    .lo = .{ .{ 3, 0, 0, 3 }, .{ 8, 8, 8, 8 }, asis, asis },
+    .hi = .{ .{ 3, 10, 10, 3 }, asis, asis, asis },
+};
+const kStepsLadder = Steps{
+    .lo = .{ .{ 3, 0, 0, 3 }, asis, asis, asis },
+    .hi = .{ .{ 3, 10, 10, 3 }, asis, asis, asis },
+};
+const kStepsWetSouth = Steps{
+    .lo = .{ asis, asis, .{ 8, 8, 8, 8 }, .{ 3, 0, 0, 3 } },
+    .hi = .{ asis, asis, asis, .{ 3, 10, 10, 3 } },
+};
+
+/// Puts in all the steps of the room just drawn. The game keeps where they
+/// are in two lists, and how many of each kind as a count of bytes, some of
+/// them going on from the kind before.
+fn putSteps(out: *[2 * 64 * 64]u8) void {
+    const north = vars.dung_stairs_table_1;
+    const south = vars.dung_stairs_table_2;
+    const dry = firstNonzero(.{ vars.dung_num_inroom_upnorth_stairs.*, vars.dung_num_inroom_southdown_stairs.*, vars.dung_num_interpseudo_upnorth_stairs.* });
+    const wet = vars.dung_num_inroom_upnorth_stairs_water.*;
+    putStepsKind(out, north, 0, dry, &kStepsNorth);
+    putStepsKind(out, north, dry, vars.dung_some_stairs_unk4.*, &kStepsWet);
+    putStepsKind(out, north, 0, wet, &kStepsWetNorth);
+    putStepsKind(out, north, wet, vars.dung_num_activated_water_ladders.*, &kStepsLadder);
+    putStepsKind(out, south, 0, firstNonzero(.{ vars.dung_num_stairs_1.*, vars.dung_num_stairs_2.*, vars.dung_num_stairs_wet.* }), &kStepsSouth);
+    putStepsKind(out, south, 0, vars.dung_num_inroom_upsouth_stairs_water.*, &kStepsWetSouth);
+}
+
+fn firstNonzero(counts: [3]u16) u16 {
+    return for (counts) |n| {
+        if (n != 0) break n;
+    } else 0;
+}
+
+fn putStepsKind(out: *[2 * 64 * 64]u8, list: anytype, from: u16, to: u16, steps: *const Steps) void {
+    var i = from;
+    while (i < to) : (i += 2) putStepsAt(out, list[i >> 1], steps);
+}
+
+pub fn putStepsAt(out: *[2 * 64 * 64]u8, at: usize, steps: *const Steps) void {
+    for (steps.lo, steps.hi, 0..) |lo_row, hi_row, y| for (lo_row, hi_row, 0..) |lo, hi, x| {
+        const t = at + y * 64 + x;
+        if (t >= 64 * 64) return;
+        if (lo != kAsIs) out[t] = lo;
+        if (hi != kAsIs) out[64 * 64 + t] = hi;
+    };
+}
+
 /// Takes in the room's tiles for this frame, keeping the last room's when
 /// it's just been left.
 fn noteRoomWater(room: i32, bg1_shown: bool) void {
@@ -714,9 +834,9 @@ fn noteRoomWater(room: i32, bg1_shown: bool) void {
         }
         g_room_water_id = room;
     }
-    for (&g_room_water, 0..) |*out, t| {
-        const lo = vars.dung_bg2_attr_table[t];
-        const a = dungeonAttr(lo, vars.dung_bg1_attr_table[t], bg1_shown);
+    const attrs = roomAttrs();
+    for (&g_room_water, attrs[0 .. 64 * 64], attrs[64 * 64 ..]) |*out, lo, hi| {
+        const a = dungeonAttr(lo, hi, bg1_shown);
         out.* = packRoomTile(.{ .attr = a.attr, .steps = a.steps, .upper = a.upper, .lower = waterDepth(lo) });
     }
 }
@@ -818,6 +938,39 @@ const kStormNight = [3]u8{ 14, 10, 2 };
 /// room, by itself out in the dark.
 const kOilFlame = [3]f32{ 1.0, 0.8, 0.55 };
 
+/// Where in the world Link holds a light: up to `ahead` pixels in front of
+/// him, the way he's facing.
+fn heldAt(dir: usize, ahead: i32, solid: ?*const fn (i32, i32) u8) [2]i32 {
+    const x = @as(i32, vars.link_x_coord.*) + 8;
+    const y = @as(i32, vars.link_y_coord.*) + 12;
+    const d = if (solid) |s| holdOut(x, y, dir, ahead, s) else ahead;
+    return .{ x + kFacing[dir][0] * d, y + kFacing[dir][1] * d };
+}
+
+/// Up, down, left and right.
+const kFacing = [4][2]i32{ .{ 0, -1 }, .{ 0, 1 }, .{ -1, 0 }, .{ 1, 0 } };
+
+/// How far out from (x, y) a light's held, up to `ahead`: not into a wall
+/// Link's up against, nor so near that its edge is in there (light_map.frag's
+/// rays to either side of it). A light in a wall is taken for a torch set in
+/// it, which that wall doesn't shade: it would shine out the other side.
+/// Standing where the tiles are solid already, on a way over them, they're
+/// not what's in front of him.
+pub fn holdOut(x: i32, y: i32, dir: usize, ahead: i32, solid: *const fn (i32, i32) u8) i32 {
+    if (solid(x, y) > kStopsLight) return ahead;
+    const to = kFacing[dir];
+    var d: i32 = 0;
+    while (d < ahead) : (d += 1) {
+        const out = d + 1 + kLightEdge;
+        for ([_]i32{ -3, 0, 3 }) |side| {
+            if (solid(x + to[0] * out + to[1] * side, y + to[1] * out + to[0] * side) > kStopsLight) return d;
+        }
+    }
+    return ahead;
+}
+const kLightEdge = 5;
+const kStopsLight = 64;
+
 /// Outdoors in the storm: just Link's lantern, if he's got it. Held out in
 /// front of him a little, as the dark rooms' cone is, and lit the way a
 /// flame lights the night: bright close by and falling away fast, with a
@@ -827,10 +980,10 @@ const kOilFlame = [3]f32{ 1.0, 0.8, 0.55 };
 fn stormLights(ppu: *const Ppu, out: []Light) usize {
     if (vars.link_item_torch.* == 0 or out.len < 2) return 0;
     const f = flame(g_tick, 0, kLanternBurn);
-    const dir = vars.link_direction_facing.* >> 1;
-    const ahead = [4][2]f32{ .{ 0, -5 }, .{ 0, 6 }, .{ -7, 0 }, .{ 7, 0 } };
-    const x = @as(f32, @floatFromInt(ppu.extraLeftRight)) + @as(f32, @floatFromInt(@as(i32, vars.link_x_coord.*) - @as(i32, vars.BG2HOFS_copy2.*) + 8)) + ahead[dir & 3][0] + f.dx;
-    const y = @as(f32, @floatFromInt(@as(i32, vars.link_y_coord.*) - @as(i32, vars.BG2VOFS_copy2.*) + 12)) + ahead[dir & 3][1] + f.dy;
+    const dir = vars.link_direction_facing.* >> 1 & 3;
+    const held = heldAt(dir, ([4]i32{ 5, 6, 7, 7 })[dir], if (outdoorTilesShown()) &outdoorSolidAt else null);
+    const x = @as(f32, @floatFromInt(ppu.extraLeftRight)) + @as(f32, @floatFromInt(held[0] - @as(i32, vars.BG2HOFS_copy2.*))) + f.dx;
+    const y = @as(f32, @floatFromInt(held[1] - @as(i32, vars.BG2VOFS_copy2.*))) + f.dy;
     out[0] = .{
         .x = x,
         .y = y,
@@ -838,12 +991,14 @@ fn stormLights(ppu: *const Ppu, out: []Light) usize {
         .color = flameColor(kOilFlame, 1.9, f.level),
         .glow_radius = 22 * f.reach,
         .glow = 0.3 * f.level,
+        .carried = true,
     };
     out[1] = .{
         .x = x,
         .y = y,
         .radius = 120 * f.reach,
         .color = flameColor(kOilFlame, 0.75, f.level),
+        .carried = true,
     };
     return 2;
 }
@@ -887,6 +1042,23 @@ pub fn solidness(attr: u8) u8 {
     };
 }
 
+/// The same of a room's tile, `own` being the attribute that goes with its
+/// picture. The game numbers a room's chests and big key locks (0x58 on),
+/// and its pots, rocks, blocks and pegs (0x70 on), in place of that, to know
+/// which of them Link's at: what they are is what their picture says. Rocks
+/// are half solid, as they are out in the world, and pegs not at all.
+pub fn roomSolidness(attr: u8, own: u8) u8 {
+    const a = switch (attr) {
+        0x58...0x5d, 0x70...0x7f => own,
+        else => attr,
+    };
+    return switch (a) {
+        0x50...0x57 => 128,
+        0x63 => 255, // a chest
+        else => solidness(a),
+    };
+}
+
 /// Whether the overworld's tiles are the picture's this frame, to read
 /// what's solid from: out in the world, not on the way from one area to the
 /// next (the game loads the next one's tiles while the last is still on
@@ -903,7 +1075,7 @@ fn outdoorTilesShown() bool {
 
 /// The overworld's tiles on the screen and its margins, as solid to light
 /// as outdoorSolidTiles makes them: a row of tiles past the screen's last.
-const kOwSolidRows = 224 / 8 + 2;
+const kOwSolidRows = kMaxHeight / 8 + 2;
 const kOwSolidCols = kMaxWidth / 8 + 2;
 var g_ow_solid: [kOwSolidRows][kOwSolidCols]u8 = undefined;
 
@@ -956,6 +1128,268 @@ fn outdoorSolidness(tx: i32, ty: i32) u8 {
     };
 }
 
+/// The same of the tile at (x, y) in the world.
+fn outdoorSolidAt(x: i32, y: i32) u8 {
+    return outdoorSolidness(x >> 3, y >> 3);
+}
+
+// ------------------------------------------------------------- walls
+
+/// The tile every room's walls are backed with: the top of the walls, seen
+/// from above, out to the room's edge. The same tile in every tile set.
+const kVoidTile = 0x15;
+
+/// A room's tiles as light takes them.
+const Walls = struct {
+    /// The room, or -1 for none yet.
+    room: i32 = -1,
+    /// How solid each tile is (solidness).
+    solid: [64 * 64]u8 = @splat(0),
+    /// How much of what's in and round each tile is the top of the walls, 0
+    /// to 255: a half where the wall's face ends and it starts. A lamp down
+    /// on the floor lights the faces and not the tops.
+    top: [64 * 64]u8 = @splat(0),
+};
+
+/// The room being played's, as of the last frame, and the one before it's
+/// as they were when it was left: on the way from one to the next, the one
+/// being left is still on the screen with its tiles gone.
+var g_walls: Walls = .{};
+var g_left_walls: Walls = .{};
+/// This frame's lit from inside a room: g_walls is good, and once markVoid's
+/// been, g_void.
+var g_walls_on = false;
+
+/// How far onto the top of the walls each pixel is: 0 anywhere else, up to
+/// 255 a tile or so in from the wall's face.
+var g_void: [kMaxHeight * kMaxWidth]u8 = undefined;
+
+fn noteWalls() void {
+    const room: i32 = vars.dungeon_room_index.*;
+    if (room != g_walls.room) {
+        g_left_walls = g_walls;
+        g_walls.room = room;
+    }
+    const attrs = roomAttrs()[0 .. 64 * 64];
+    for (&g_walls.solid, attrs, vars.dung_bg2[0 .. 64 * 64]) |*s, a, t| s.* = roomSolidness(a, vars.attributes_for_tile[t & 0x3ff]);
+    wallTops(attrs, vars.dung_bg2, &g_walls.top);
+    noteSliding();
+}
+
+/// Where the blocks being pushed are in the world, their top left corners,
+/// and how many there are. On its way a block's not among the room's tiles,
+/// but as solid as it was, and will be.
+var g_sliding: [2][2]i32 = undefined;
+var g_nsliding: usize = 0;
+
+fn noteSliding() void {
+    g_nsliding = 0;
+    for (0..2) |i| {
+        const which = vars.index_of_changable_dungeon_objs[i];
+        if (which == 0 or which > 16 or !blockSliding(vars.dung_replacement_tile_state[which - 1])) continue;
+        g_sliding[g_nsliding] = .{
+            @as(i32, vars.pushedblocks_x_lo[i] & 0xff) | @as(i32, vars.pushedblocks_x_hi[i] & 0xff) << 8,
+            @as(i32, vars.pushedblocks_y_lo[i] & 0xff) | @as(i32, vars.pushedblocks_y_hi[i] & 0xff) << 8,
+        };
+        g_nsliding += 1;
+    }
+}
+
+/// Whether a block that's been pushed is on its way (1 as it sets off, 2 on
+/// the move), and not there yet, or down a hole (Dungeon_PushBlock_Handler).
+pub fn blockSliding(state: u16) bool {
+    return state == 1 or state == 2;
+}
+
+/// Finds the top of the walls in a room's 64x64 tiles by the tile it's
+/// drawn with, whatever its attribute: a doorway's way through the wall is
+/// open to Link, but drawn over with it. A diagonal wall's outer tiles are
+/// half of it. Each tile's then blended with those round it, for an edge
+/// that follows a diagonal wall instead of stepping down it.
+pub fn wallTops(attrs: []const u8, tiles: [*]align(1) const u16, out: *[64 * 64]u8) void {
+    const n = 64;
+    var is: [n * n]u8 = undefined;
+    for (&is, 0..) |*t, i| t.* = if (tiles[i] & 0x3ff == kVoidTile) 4 else 0;
+    const near = struct {
+        fn f(map: *const [n * n]u8, i: usize, dx: i32, dy: i32) u8 {
+            const x = std.math.clamp(@as(i32, @intCast(i % n)) + dx, 0, n - 1);
+            const y = std.math.clamp(@as(i32, @intCast(i / n)) + dy, 0, n - 1);
+            return map[@intCast(y * n + x)];
+        }
+    }.f;
+    for (attrs, 0..) |a, i| {
+        if (a < 0x18 or a > 0x1b or is[i] != 0) continue;
+        if (near(&is, i, -1, 0) == 4 or near(&is, i, 1, 0) == 4 or near(&is, i, 0, -1) == 4 or near(&is, i, 0, 1) == 4) is[i] = 2;
+    }
+    for (out, 0..) |*o, i| {
+        const sides = @as(u32, near(&is, i, -1, 0)) + near(&is, i, 1, 0) + near(&is, i, 0, -1) + near(&is, i, 0, 1);
+        const corners = @as(u32, near(&is, i, -1, -1)) + near(&is, i, 1, -1) + near(&is, i, -1, 1) + near(&is, i, 1, 1);
+        // Sixteenths, of tiles counted out of 4.
+        o.* = @intCast((@as(u32, is[i]) * 4 + sides * 2 + corners) * 255 / 64);
+    }
+}
+
+/// The tiles at (x, y) in the world: of whichever room's there.
+fn wallsAt(x: i32, y: i32) *const Walls {
+    const gone = g_left_walls.room >= 0 and !inRoom(g_walls.room, x, y) and inRoom(g_left_walls.room, x, y);
+    return if (gone) &g_left_walls else &g_walls;
+}
+
+/// The line of a background its scroll leaves at the top of the picture: the
+/// SNES never shows the first. What's solid has to be read as far down as
+/// that, or it'd stick out a pixel below whatever it's drawn as.
+const kFirstLine = 1;
+
+fn solidAt(x: i32, y: i32) u8 {
+    for (g_sliding[0..g_nsliding]) |b| {
+        if (x >= b[0] and x < b[0] + 16 and y >= b[1] and y < b[1] + 16) return 255;
+    }
+    return wallsAt(x, y).solid[roomTileIndex(x, y)];
+}
+
+fn wallTopAt(x: i32, y: i32) i32 {
+    return wallsAt(x, y).top[roomTileIndex(x, y)];
+}
+
+/// Fills in g_void for a frame, blended from the middle of one tile to the
+/// next. Not under a sprite, nor where BG1 is drawn over it.
+fn markVoid(width: usize, height: usize, left: i32) void {
+    const x0 = @as(i32, vars.BG2HOFS_copy2.*) - left;
+    const y0 = @as(i32, vars.BG2VOFS_copy2.*) + kFirstLine;
+    for (0..height) |y| {
+        const wy = @as(i32, @intCast(y)) + y0 - 4;
+        const fy: i32 = 2 * (wy & 7) + 1;
+        const out = g_void[y * kMaxWidth ..][0..width];
+        const layers = g_layers[y * kMaxWidth ..][0..width];
+        var cell: i32 = std.math.minInt(i32);
+        // The tiles to the left and right of this stretch, each blended
+        // down to this line already.
+        var a: i32 = 0;
+        var b: i32 = 0;
+        for (out, layers, 0..) |*o, layer, x| {
+            const wx = @as(i32, @intCast(x)) + x0 - 4;
+            if (wx >> 3 != cell) {
+                cell = wx >> 3;
+                a = wallTopAt(wx, wy) * (16 - fy) + wallTopAt(wx, wy + 8) * fy;
+                b = wallTopAt(wx + 8, wy) * (16 - fy) + wallTopAt(wx + 8, wy + 8) * fy;
+            }
+            const fx: i32 = 2 * (wx & 7) + 1;
+            const at = (a * (16 - fx) + b * fx) >> 8;
+            o.* = if (layer & 0xf == 1) @intCast(std.math.clamp((at - 128) * 3, 0, 255)) else 0;
+        }
+    }
+}
+
+/// How solid a pixel is and how far onto the walls' tops, in the mask's one
+/// byte for both: up to 128 is that solid; past it is solid all the way, 255
+/// a wall's face down to 160 its top (light_map.frag takes it apart).
+pub fn packSolid(solid: u8, up: u8) u32 {
+    if (solid <= 128 and up == 0) return solid;
+    return 255 - @as(u32, up) * 95 / 255;
+}
+
+// ----------------------------------------------------------- shadows cast
+
+pub const kMaxCasters = 16;
+
+/// Link, whoever's following him, and the creatures and people about: who
+/// stands between a light and the floor (spriteCasts). Whatever gives off
+/// light itself, a fireball, a fairy, has none. Link's first, if he's there.
+fn findCasters(left: i32, out: *[kMaxCasters][4]f32) usize {
+    if (config.g_config.lighting_quality == 1) return 0;
+    var n: usize = 0;
+    const ox: i32 = left - @as(i32, vars.BG2HOFS_copy2.*);
+    const oy: i32 = -@as(i32, vars.BG2VOFS_copy2.*);
+    const put = struct {
+        fn f(o: *[kMaxCasters][4]f32, count: *usize, x: i32, y: i32, half: i32, lift: i32) void {
+            // Too far off the frame for its shadow to reach it.
+            if (count.* == o.len or x < -48 or x > kMaxWidth + 48 or y < -48 or y > kMaxHeight + 48) return;
+            o[count.*] = .{ @floatFromInt(x), @floatFromInt(y), @floatFromInt(half), @floatFromInt(lift) };
+            count.* += 1;
+        }
+    }.f;
+
+    // As the game decides whether to draw his own (LinkOam_Main): not asleep,
+    // swimming or halfway down a hole.
+    if (linkCasts()) {
+        const z: i16 = @bitCast(vars.link_z_coord.*);
+        put(out, &n, @as(i32, vars.link_x_coord.*) + 8 + ox, @as(i32, vars.link_y_coord.*) + 21 + oy, 6, @max(z, 0));
+    } else {
+        // Kept in his place, off the frame, so the lantern's own rule about
+        // the first of them holds.
+        out[0] = .{ -1000, -1000, 0, 0 };
+        n = 1;
+    }
+    if (vars.follower_indicator.* != 0 and vars.tagalong_var5.* == 0) {
+        const at = vars.tagalong_var2.*;
+        const k: usize = if (at >= 0x80) 0 else at;
+        const x = @as(i32, vars.tagalong_x_lo[k]) | @as(i32, vars.tagalong_x_hi[k]) << 8;
+        const y = @as(i32, vars.tagalong_y_lo[k]) | @as(i32, vars.tagalong_y_hi[k]) << 8;
+        put(out, &n, x + 8 + ox, y + 21 + oy, 6, 0);
+    }
+    for (0..16) |k| {
+        const kind = vars.sprite_type[k];
+        if (!spriteCasts(vars.sprite_state[k], vars.sprite_flags3[k], kind, vars.sprite_ai_state[k])) continue;
+        const x = @as(i32, vars.sprite_x_lo[k]) | @as(i32, vars.sprite_x_hi[k]) << 8;
+        const y = @as(i32, vars.sprite_y_lo[k]) | @as(i32, vars.sprite_y_hi[k]) << 8;
+        const box = vars.sprite_flags4[k] & 0x1f;
+        const half = std.math.clamp(@as(i32, collision.kSpriteHitbox_XSize[box]) >> 1, 4, 12);
+        // On the wing, as wide as the wings, and the floor a way below: a
+        // Keese is always up, but the game has it down at no height at all.
+        if (flies(kind))
+            put(out, &n, x + 8 + ox, y + 24 + oy, -half - 2, 0)
+        else
+            put(out, &n, x + 8 + ox, y + 14 + oy, half, @min(vars.sprite_z[k], 0x7f));
+    }
+    return n;
+}
+
+fn linkCasts() bool {
+    return vars.link_visibility_status.* != 12 and vars.link_auxiliary_state.* != 4 and
+        vars.link_is_in_deep_water.* == 0 and vars.player_near_pit_state.* < 2 and
+        vars.link_player_handler_state.* != kLinkAsleep;
+}
+
+/// The player state for Link asleep in his bed (kPlayerState_AsleepInBed).
+const kLinkAsleep = 22;
+
+/// Whether a sprite's a body that throws a shadow: up and about (or stunned,
+/// frozen or carried), and in sight, some of them hiding (`ai` is what it's
+/// up to). The game draws a shadow of its own under only some of its
+/// creatures and people; the rest that walk or fly about are listed here.
+/// Not one of those gatherLights has shining.
+pub fn spriteCasts(state: u8, flags3: u8, kind: u8, ai: u8) bool {
+    if (state < 8) return false;
+    return switch (kind) {
+        0x15, 0x23, 0x24, 0x55, 0x5b, 0x5c, 0x70, 0x77, 0x7b, 0x7e, 0x7f, 0x80, 0x82, 0x87, 0x89, 0xbf, 0xc8, 0xd8...0xdb, 0xe3...0xe5, 0xea, 0xeb => false,
+        // Vultures, snapdragons, Hinoxes, Moblins, Ropas, Armos Knights,
+        // cannon troopers, rats, snakes, bats.
+        0x01, 0x0e, 0x11, 0x12, 0x22, 0x53, 0x6b, 0x6d, 0x6e, 0x6f => true,
+        // Eyegores, yellow Stalfos, Wallmasters, Pengators, the grove's
+        // ostrich, Zirros, Pikits, thieves, Pokeys, Tektites, Lynels, Stals.
+        0x83...0x85, 0x90, 0x99, 0x9e, 0xa8...0xaa, 0xc4, 0xc7, 0xc9, 0xd0, 0xd3 => true,
+        // People: the elder, the villagers and shopkeepers, Link's uncle and
+        // the priest, Zelda, the old man, the maiden Blind was.
+        0x16, 0x28...0x2c, 0x2e...0x32, 0x34...0x36, 0x39, 0x3d, 0x73...0x76, 0x78, 0xad, 0xb5, 0xb7, 0xbb, 0xe9 => true,
+        // Up out of the sand; down off the ceiling, or not a heap of bones
+        // in wait; and all there, not cloaked or fading.
+        0x4c => ai == 3,
+        0x71 => ai == 2,
+        0x91 => ai != 0,
+        0x9b => ai == 2,
+        else => flags3 & 0x10 != 0,
+    };
+}
+
+/// Whether a sprite's on the wing, its shadow a small one down on the floor
+/// under it: ravens, vultures, bats, bees, Zirros.
+pub fn flies(kind: u8) bool {
+    return switch (kind) {
+        0x00, 0x01, 0x6f, 0x79, 0xa8, 0xa9, 0xb2 => true,
+        else => false,
+    };
+}
+
 /// Lights a frame left for the GPU on the CPU after all, when the GPU
 /// turns out not to be able to: the mask's still as the PPU left it.
 pub fn relightFrame(pixels: [*]u8, pitch: usize, f: *const GpuFrame) void {
@@ -982,20 +1416,19 @@ pub fn takeGpuFrame(pixels: [*]u8, pitch: usize) ?*const GpuFrame {
     // shadows are the area's own tiles', a row of them at a time.
     const outdoor_solid = !f.indoors and f.n != 0 and outdoorTilesShown();
     const ow_x0 = (f.cam_x - f.left) >> 3;
-    const ow_y0 = f.cam_y >> 3;
+    const ow_y0 = (f.cam_y + kFirstLine) >> 3;
     if (outdoor_solid) outdoorSolidTiles(ow_x0, ow_y0);
+    if (g_walls_on) markVoid(f.width, f.height, f.left);
     for (0..f.height) |y| {
         const row: [*]align(1) u32 = @ptrCast(pixels + y * pitch);
         const out = g_gpu_mask[y * f.width ..][0..f.width];
-        const ty: usize = @intCast(@mod(@as(i32, @intCast(y)) + f.cam_y, 512) >> 3);
-        const attrs = vars.dung_bg2_attr_table[ty * 64 ..][0..64];
-        const ow_r: usize = if (outdoor_solid) @intCast(((@as(i32, @intCast(y)) + f.cam_y) >> 3) - ow_y0) else 0;
+        const wy = @as(i32, @intCast(y)) + f.cam_y + kFirstLine;
+        const ow_r: usize = if (outdoor_solid) @intCast((wy >> 3) - ow_y0) else 0;
         for (out, 0..) |*o, x| {
             const m = row[x] >> 24;
             row[x] &= 0xffffff;
-            const tx: usize = @intCast(@mod(@as(i32, @intCast(x)) - f.left + f.cam_x, 512) >> 3);
-            const solid: u32 = if (f.indoors)
-                solidness(attrs[tx])
+            const solid: u32 = if (g_walls_on)
+                packSolid(solidAt(@as(i32, @intCast(x)) - f.left + f.cam_x, wy), g_void[y * kMaxWidth + x])
             else if (outdoor_solid)
                 g_ow_solid[ow_r][@intCast(((@as(i32, @intCast(x)) - f.left + f.cam_x) >> 3) - ow_x0)]
             else
@@ -2166,16 +2599,14 @@ fn gatherLights(ppu: *const Ppu, out: []Light) usize {
     // cone is. The game shows its cone in a dark room whether he's found the
     // lantern or not (the lantern lights torches), so it's lit by the cone.
     if (g_mode == .dark and dungeon_wide.coneUp()) {
-        const dir = vars.link_direction_facing.* >> 1;
-        const ahead = [4][2]f32{ .{ 0, -14 }, .{ 0, 14 }, .{ -14, 0 }, .{ 14, 0 } };
-        const lx: f32 = @floatFromInt(@as(i32, vars.link_x_coord.*) - cam_x + 8);
-        const ly: f32 = @floatFromInt(@as(i32, vars.link_y_coord.*) - cam_y + 12);
+        const held = heldAt(vars.link_direction_facing.* >> 1 & 3, 14, &solidAt);
         const f = flame(tick, 0, kLanternBurn);
         out[n] = .{
-            .x = left + lx + ahead[dir & 3][0] + f.dx,
-            .y = ly + ahead[dir & 3][1] + f.dy,
+            .x = left + @as(f32, @floatFromInt(held[0] - cam_x)) + f.dx,
+            .y = @as(f32, @floatFromInt(held[1] - cam_y)) + f.dy,
             .radius = 84.0 * f.reach,
             .color = flameColor(kLantern, 1.45, f.level),
+            .carried = true,
         };
         n += 1;
     }
@@ -2960,9 +3391,11 @@ pub fn relight(pixels: [*]u8, pitch: usize, width: usize, height: usize, dark: [
             if (m != kMaskDark) continue;
             const px: *align(1) u32 = @ptrCast(row + x * 4);
             const c = px.*;
-            const r = lit(c >> 16, dark[0], keep, lc[0]);
-            const g = lit(c >> 8, dark[1], keep, lc[1]);
-            const b = lit(c, dark[2], keep, lc[2]);
+            // Walls' tops are out of the light's reach, as on the GPU.
+            const reach: u32 = if (g_walls_on) 256 - @as(u32, g_void[y * kMaxWidth + x]) else 256;
+            const r = lit(c >> 16, dark[0], keep, @intCast(lc[0] * reach >> 8));
+            const g = lit(c >> 8, dark[1], keep, @intCast(lc[1] * reach >> 8));
+            const b = lit(c, dark[2], keep, @intCast(lc[2] * reach >> 8));
             px.* = r << 16 | g << 8 | b;
         }
     }
@@ -3111,6 +3544,37 @@ test "walls stop light, floors and water don't, diagonal walls about half" {
     try testing.expectEqual(@as(u8, 128), solidness(0x12));
 }
 
+test "a chest's as solid shut as open, and so are pots and blocks, whatever the game's numbered them" {
+    try testing.expectEqual(@as(u8, 255), roomSolidness(0x58, 0x63)); // shut
+    try testing.expectEqual(@as(u8, 255), roomSolidness(0x27, 0x27)); // open
+    try testing.expectEqual(@as(u8, 255), roomSolidness(0x63, 0x63)); // a game's
+    try testing.expectEqual(@as(u8, 255), roomSolidness(0x5a, 0x02)); // a big one
+    try testing.expectEqual(@as(u8, 255), roomSolidness(0x71, 0x02)); // a pot
+    try testing.expectEqual(@as(u8, 255), roomSolidness(0x7f, 0x27)); // a block
+    try testing.expectEqual(@as(u8, 128), roomSolidness(0x74, 0x53)); // a rock
+    try testing.expectEqual(@as(u8, 0), roomSolidness(0x72, 0x00)); // a peg
+    try testing.expectEqual(@as(u8, 0), roomSolidness(0x00, 0x02)); // where a pot was
+    try testing.expectEqual(@as(u8, 255), roomSolidness(0x01, 0x00)); // a wall
+}
+
+test "a block being pushed is solid all the way there" {
+    try testing.expect(blockSliding(1) and blockSliding(2));
+    try testing.expect(!blockSliding(0) and !blockSliding(4) and !blockSliding(0xffff));
+    const walls = g_walls;
+    defer {
+        g_walls = walls;
+        g_nsliding = 0;
+    }
+    @memset(&g_walls.solid, 0);
+    g_sliding[0] = .{ 100, 50 };
+    g_nsliding = 1;
+    try testing.expectEqual(@as(u8, 255), solidAt(100, 50));
+    try testing.expectEqual(@as(u8, 255), solidAt(115, 65));
+    try testing.expectEqual(@as(u8, 0), solidAt(99, 50));
+    try testing.expectEqual(@as(u8, 0), solidAt(116, 65));
+    try testing.expectEqual(@as(u8, 0), solidAt(100, 66));
+}
+
 test "an explosion's light fades out over its frames" {
     try testing.expectEqual(@as(f32, 1), fade(1, 11));
     try testing.expect(fade(6, 11) > 0.4 and fade(6, 11) < 0.6);
@@ -3182,6 +3646,118 @@ test "it rains until Zelda's rescued, and over the swamp until it's drained" {
     vars.save_ow_event_info[0x70] = 0;
     vars.player_is_indoors.* = 1;
     try testing.expect(!raining());
+}
+
+test "the top of the walls is found by its tile, doorways through it and all, and its edge falls between tiles" {
+    var attrs: [64 * 64]u8 = @splat(1);
+    var tiles: [64 * 64]u16 = @splat(0x90);
+    // The right half of the room's the top of the walls, a doorway's open
+    // way through it included, some of it flipped and with priority.
+    for (0..64) |y| for (32..64) |x| {
+        tiles[y * 64 + x] = if (x & 1 == 0) kVoidTile else kVoidTile | 0x6000;
+        if (y == 20) attrs[y * 64 + x] = 0x8e;
+    };
+    var top: [64 * 64]u8 = undefined;
+    wallTops(&attrs, &tiles, &top);
+    try testing.expectEqual(@as(u8, 0), top[20 * 64 + 10]);
+    try testing.expectEqual(@as(u8, 255), top[20 * 64 + 50]);
+    // As far below a half on the wall's side of the edge as above it on the
+    // other, and the same all the way down.
+    try testing.expectEqual(@as(u8, 63), top[20 * 64 + 31]);
+    try testing.expectEqual(@as(u8, 191), top[20 * 64 + 32]);
+    try testing.expectEqual(top[40 * 64 + 31], top[20 * 64 + 31]);
+}
+
+test "the lantern's held out ahead, but clear of a wall Link's up against" {
+    const room = struct {
+        // A wall down the left, x under 100, and one across the top.
+        fn solid(x: i32, y: i32) u8 {
+            return if (x < 100 or y < 50) 255 else 0;
+        }
+    }.solid;
+    const up, const down, const left, const right = .{ 0, 1, 2, 3 };
+    // Up against the left wall: out in front of him along it or away from
+    // it, but held back from it.
+    try testing.expectEqual(@as(i32, 14), holdOut(108, 200, down, 14, &room));
+    try testing.expectEqual(@as(i32, 14), holdOut(108, 200, right, 14, &room));
+    try testing.expectEqual(@as(i32, 3), holdOut(108, 200, left, 14, &room));
+    // Eased back as he comes up to it.
+    try testing.expectEqual(@as(i32, 14), holdOut(120, 200, left, 14, &room));
+    try testing.expectEqual(@as(i32, 10), holdOut(115, 200, left, 14, &room));
+    // Never behind him, and along the top wall it's the end one that counts.
+    try testing.expectEqual(@as(i32, 0), holdOut(200, 54, up, 14, &room));
+    try testing.expectEqual(@as(i32, 14), holdOut(200, 54, right, 14, &room));
+    // On a way over the walls, what's under him isn't in front of him.
+    try testing.expectEqual(@as(i32, 14), holdOut(80, 200, left, 14, &room));
+}
+
+test "a pixel's solidity and how far up the wall it is share the mask's byte" {
+    try testing.expectEqual(@as(u32, 0), packSolid(0, 0));
+    try testing.expectEqual(@as(u32, 128), packSolid(128, 0));
+    try testing.expectEqual(@as(u32, 255), packSolid(255, 0));
+    try testing.expectEqual(@as(u32, 160), packSolid(255, 255));
+    // The top of the walls is out of the light whatever its attribute says.
+    try testing.expectEqual(@as(u32, 160), packSolid(0, 255));
+}
+
+test "what's solid is just where it's drawn, not a pixel below" {
+    const w = 16;
+    const h = 16;
+    var px: [w * h]u32 = @splat(0x01808080);
+    const walls = g_walls;
+    const walls_on = g_walls_on;
+    const frame = g_gpu_frame;
+    defer {
+        g_walls = walls;
+        g_walls_on = walls_on;
+        g_gpu_frame = frame;
+    }
+    @memset(&g_walls.solid, 0);
+    @memset(&g_walls.top, 0);
+    g_walls.solid[64 + 1] = 255;
+    g_walls_on = true;
+    @memset(g_layers[0 .. h * kMaxWidth], 1);
+    g_gpu_frame.width = w;
+    g_gpu_frame.height = h;
+    g_gpu_frame.left = 0;
+    g_gpu_frame.cam_x = 0;
+    g_gpu_frame.cam_y = 0;
+    g_gpu_frame.n = 1;
+    g_gpu_frame.indoors = true;
+    g_gpu_frame.water = false;
+    g_gpu_frame.lava = false;
+    g_gpu_frame.lava_hd = false;
+    g_gpu_frame.beams = false;
+    g_gpu_pending = true;
+    const f = takeGpuFrame(@ptrCast(&px), w * 4).?;
+    for (0..h) |y| for (0..w) |x| {
+        // The tile's lines 8 to 15, the picture starting from line 1.
+        const solid = x >= 8 and y >= 7 and y < 15;
+        try testing.expectEqual(@as(u32, if (solid) 255 else 0), f.mask[y * w + x] >> 8 & 0xff);
+    };
+}
+
+test "bodies throw shadows; what shines, hides, or isn't there doesn't" {
+    // A soldier, up and about, stunned, and dead.
+    try testing.expect(spriteCasts(9, 0x10, 0x41, 0));
+    try testing.expect(spriteCasts(11, 0x10, 0x41, 0));
+    try testing.expect(!spriteCasts(0, 0x10, 0x41, 0));
+    try testing.expect(!spriteCasts(6, 0x10, 0x41, 0));
+    // A snake, a rat, a bat and Zelda, whom the game draws no shadow under;
+    // and a switch, which it doesn't either.
+    for ([_]u8{ 0x6e, 0x6d, 0x6f, 0x76 }) |kind| try testing.expect(spriteCasts(9, 0, kind, 0));
+    try testing.expect(!spriteCasts(0, 0, 0x6e, 0));
+    try testing.expect(!spriteCasts(9, 0, 0x1e, 0));
+    // A Leever under the sand and out of it, a Wizzrobe cloaked and not.
+    try testing.expect(!spriteCasts(9, 0, 0x71, 0));
+    try testing.expect(spriteCasts(9, 0, 0x71, 2));
+    try testing.expect(!spriteCasts(9, 0, 0x9b, 0));
+    try testing.expect(spriteCasts(9, 0, 0x9b, 2));
+    // The bat's on the wing, the snake isn't.
+    try testing.expect(flies(0x6f) and !flies(0x6e));
+    // A fairy and a fireball give off light themselves.
+    try testing.expect(!spriteCasts(9, 0x10, 0xe3, 0));
+    try testing.expect(!spriteCasts(9, 0x10, 0x55, 0));
 }
 
 test "the storm strikes before the thunder, a different gap each time" {
@@ -3319,6 +3895,29 @@ test "HD Water takes blue and green for water, not the Dark World's pink clouds"
     try testing.expect(dungeonAttr(0x02, 0x08, true).steps);
     try testing.expectEqual(@as(u8, 0x08), dungeonAttr(0x08, 0x00, false).attr);
     try testing.expect(!onDeathMountain(0x35));
+}
+
+test "a room on its way in has its own attributes from the start, and dry steps" {
+    var attr_of: [0x400]u8 = @splat(0);
+    attr_of[0x6e] = 0x08;
+    attr_of[0x20] = 0x18;
+    var tiles: [2 * 64 * 64]u16 = @splat(0);
+    // Steps with "water" over the middle of them, real water elsewhere, and
+    // a diagonal wall flipped both ways.
+    tiles[(64 + 20) * 64 + 15] = 0x886e;
+    tiles[(64 + 30) * 64 + 5] = 0x86e;
+    tiles[7] = 0xc020;
+    var out: [2 * 64 * 64]u8 = undefined;
+    nextRoomAttrs(&tiles, &attr_of, &out);
+    try testing.expectEqual(@as(u8, 0x08), out[(64 + 20) * 64 + 15]);
+    try testing.expectEqual(@as(u8, 0x1b), out[7]);
+    putStepsAt(&out, 19 * 64 + 14, &kStepsNorth);
+    try testing.expectEqual(@as(u8, 0), waterDepth(out[(64 + 20) * 64 + 15]));
+    try testing.expectEqual(@as(u8, 0x08), out[(64 + 30) * 64 + 5]);
+    // Down into water, they're steps still, not water.
+    putStepsAt(&out, 30 * 64 + 4, &kStepsWet);
+    out[(64 + 31) * 64 + 5] = 0x08;
+    try testing.expect(dungeonAttr(out[31 * 64 + 5], out[(64 + 31) * 64 + 5], true).steps);
 }
 
 test "HD Water knows deep from shallow, and follows the shore by the water's colors" {
