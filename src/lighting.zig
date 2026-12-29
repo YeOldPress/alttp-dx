@@ -32,14 +32,15 @@ const snes_pkg = @import("snes");
 const Ppu = snes_pkg.ppu_types.Ppu;
 const ppu_mod = snes_pkg.ppu;
 const particles = @import("particles.zig");
+const liquid = @import("liquid.zig");
 const main_mod = @import("main.zig");
 const features = @import("features.zig");
 const sprite_tables = @import("sprite_main_tables.zig");
 const dungeon_wide = @import("dungeon_wide.zig");
 const collision = @import("sprite_tables.zig");
 
-const kMaxWidth = 256 + 2 * snes_pkg.ppu_types.kPpuExtraLeftRight;
-const kMaxHeight = 240;
+pub const kMaxWidth = 256 + 2 * snes_pkg.ppu_types.kPpuExtraLeftRight;
+pub const kMaxHeight = 240;
 
 var g_mask: [kMaxHeight * kMaxWidth]u8 = undefined;
 /// Which layer each pixel came from, as the PPU's compositing saw it (see
@@ -135,8 +136,7 @@ pub const GpuFrame = struct {
     tick: u32 = 0,
     /// Out in the desert, where the heat shimmers over the picture.
     heat: bool = false,
-    /// Lava on the screen, the air above it shimmering: how hot each pixel's
-    /// air is goes in the mask's alpha.
+    /// Lava on the screen, the air above it shimmering.
     lava: bool = false,
     /// HD Lava: lava on the screen to redraw, marked 61 in the mask's blue.
     lava_hd: bool = false,
@@ -168,9 +168,16 @@ pub const GpuFrame = struct {
     /// A pixel a u32, `width` to a row: the mask's value in red, solid
     /// ground in green (packSolid), as light_map.frag reads them, and the water in blue
     /// (254 deep, 140 shallow, 200 see-through, odd in the water's own
-    /// colors) for light_apply.frag; in alpha, 255 less how hot the air is
-    /// over lava, and its lowest bit clear for a sprite.
+    /// colors) for light_apply.frag; in alpha, its lowest bit clear for a
+    /// sprite and the next for light from a window.
     mask: []const u32,
+    /// With `heat` or `lava`, how hot the air is, a pixel a tile, kWarmthCols
+    /// to a row, and how far into its first tile the frame starts.
+    warmth: ?[]const u32 = null,
+    warmth_off: [2]f32 = .{ 0, 0 },
+    /// With water or lava on the screen to redraw, what the shader needs to
+    /// know of what's round each pixel of it.
+    liquid: ?liquid.Liquid = null,
 };
 pub const kMaxGpuLights = 48;
 
@@ -1409,7 +1416,7 @@ pub fn takeGpuFrame(pixels: [*]u8, pitch: usize) ?*const GpuFrame {
     // floats over: nothing to redraw.
     if (f.water and g_nwater_colors == 0) f.water = false;
     if (f.water and f.indoors) markOutsideWater(pixels, pitch, f);
-    if (f.lava or f.lava_hd) findLavaHeat(pixels, pitch, f);
+    if (f.lava or f.lava_hd) findLavaHeat(pixels, pitch, f) else if (f.heat) findDesertHeat(pixels, pitch, f);
     g_nbeam_spots = 0;
     g_beam_seen = 0;
     // Out in the world with a light about (the lantern in the rain), its
@@ -1436,19 +1443,26 @@ pub fn takeGpuFrame(pixels: [*]u8, pitch: usize) ?*const GpuFrame {
             var water: u32 = if (f.water) waterAt(f, x, y, row[x], m != 0) else 0;
             if (f.lava_hd and water == 0 and m != 0 and layerAt(y * kMaxWidth + x) != 4 and
                 looksLikeLava(row[x]) and lavaAt(f, x, y)) water = kLavaMark;
-            // Alpha: 255 less the heat over lava (in steps of 4), its
-            // lowest bit clear for a sprite's pixel (reflections, bloom),
-            // the next for light from a window.
+            // Alpha: its lowest bit clear for a sprite's pixel (reflections,
+            // bloom), the next for light from a window.
             const i = y * kMaxWidth + x;
-            const cool: u32 = if (f.lava) 255 - (lavaHeatAt(f, x, y) & 0xfc) else 255;
             const sprite: u32 = @intFromBool(layerAt(i) == 4);
             const beam = f.beams and m != 0 and layerAt(i) <= 1 and bg1Underneath(i);
             if (beam) noteBeam(f, x, y);
-            o.* = (cool - sprite - 2 * @as(u32, @intFromBool(beam))) << 24 | m << 16 | solid << 8 | water;
+            o.* = (255 - sprite - 2 * @as(u32, @intFromBool(beam))) << 24 | m << 16 | solid << 8 | water;
         }
     }
     f.nmirrors = if (f.water) findMirrors(f, f.mirrors[0..]) else 0;
     f.mask = g_gpu_mask[0 .. f.width * f.height];
+    f.warmth = null;
+    if (f.heat or f.lava) {
+        f.warmth = @as([*]const u32, @ptrCast(&g_warmth))[0 .. kWarmthCols * kWarmthRows];
+        f.warmth_off = .{
+            @floatFromInt(f.cam_x - f.left - g_lava_x0 * 8),
+            @floatFromInt(f.cam_y - g_lava_y0 * 8),
+        };
+    }
+    f.liquid = if (f.water or f.lava_hd) liquid.build(pixels, pitch, f, f.mask) else null;
     return f;
 }
 
@@ -1500,6 +1514,10 @@ var g_ow_kept: ?[2]i32 = null;
 /// The desert's heat shimmering over the picture this frame
 /// (light_apply.frag), in place of anything drifting in its air.
 var g_heat_on = false;
+
+/// The size of a frame's `warmth`.
+pub const kWarmthCols = kWaterCols;
+pub const kWarmthRows = kWaterRows;
 
 /// Whether the heat shimmers here: out in the desert, with particles on
 /// and the GPU to draw it.
@@ -1885,10 +1903,11 @@ pub fn beamSpot(r: f32) ?[2]f32 {
 
 // ------------------------------------------------------- lava shimmer
 
-/// The air over lava, a tile at a time on and around the screen, from the
-/// tile at (g_lava_x0, g_lava_y0) in the room: 255 over the lava itself,
-/// cooling with height above it and to its sides.
-var g_lava_heat: [kWaterRows][kWaterCols]u8 = undefined;
+/// How hot the air is, over lava or out in the desert, a tile at a time on
+/// and around the screen, from the tile at (g_lava_x0, g_lava_y0) in the
+/// world: a pixel each, 0 to 255 in its red, for the GPU to read smoothly
+/// between.
+var g_warmth: [kWaterRows][kWaterCols]u32 = undefined;
 var g_lava_x0: i32 = 0;
 var g_lava_y0: i32 = 0;
 
@@ -1903,8 +1922,7 @@ fn lavaShimmer() bool {
 }
 
 /// Finds the lava tiles on the frame, a pit's floor drawn in lava's colors,
-/// and how hot the air is in the tiles around them: hot right over it,
-/// cooling over the three tiles above and fading to the sides.
+/// and how hot the air is around them.
 fn findLavaHeat(pixels: [*]const u8, pitch: usize, f: *const GpuFrame) void {
     const wx0 = f.cam_x - f.left;
     g_lava_x0 = @divFloor(wx0, 8);
@@ -1938,23 +1956,7 @@ fn findLavaHeat(pixels: [*]const u8, pitch: usize, f: *const GpuFrame) void {
             }
         }
     }
-    for (0..rows) |ty| {
-        for (0..cols) |tx| {
-            var hot: f32 = 0;
-            var dy: usize = 0;
-            while (dy <= 3) : (dy += 1) {
-                const ly = ty + dy;
-                if (ly >= rows) break;
-                for ([_]i32{ -1, 0, 1 }) |dx| {
-                    const lx = @as(i32, @intCast(tx)) + dx;
-                    if (lx < 0 or lx >= cols or !lava[ly][@intCast(lx)]) continue;
-                    const h = 1 - 0.22 * @as(f32, @floatFromInt(dy)) - 0.45 * @as(f32, @floatFromInt(@abs(dx)));
-                    hot = @max(hot, h);
-                }
-            }
-            g_lava_heat[ty][tx] = @intFromFloat(hot * 255);
-        }
-    }
+    if (f.lava) riseHeat(lava, &g_warmth);
 }
 
 /// The pit tiles (lava's, in Turtle Rock) on and around the screen, and
@@ -1963,7 +1965,7 @@ var g_pit_tiles: [kWaterRows][kWaterCols]bool = undefined;
 var g_lava_tiles: [kWaterRows][kWaterCols]bool = undefined;
 
 /// What the mask's blue says for lava, to be redrawn (light_apply.frag).
-const kLavaMark = 61;
+pub const kLavaMark = 61;
 
 /// HD Lava: with HD Water/Lava on, a GPU to draw it, and lava on the screen in
 /// a dungeon (refreshSpots found it).
@@ -2036,23 +2038,87 @@ fn lavaTileNear(f: *const GpuFrame, x: usize, y: usize) bool {
     return false;
 }
 
-/// How hot the air is at pixel (x, y) of the frame, 0 to 255, read smoothly
-/// between the tiles' middles so the shimmer has no edges.
-fn lavaHeatAt(f: *const GpuFrame, x: usize, y: usize) u32 {
-    const fx = @as(f32, @floatFromInt(@as(i32, @intCast(x)) + f.cam_x - f.left - g_lava_x0 * 8)) / 8 - 0.5;
-    const fy = @as(f32, @floatFromInt(@as(i32, @intCast(y)) + f.cam_y - g_lava_y0 * 8)) / 8 - 0.5;
-    const ix0: usize = @intFromFloat(@max(0, @floor(fx)));
-    const iy0: usize = @intFromFloat(@max(0, @floor(fy)));
-    const ix1 = @min(ix0 + 1, kWaterCols - 1);
-    const iy1 = @min(iy0 + 1, kWaterRows - 1);
-    const ax = std.math.clamp(fx - @as(f32, @floatFromInt(ix0)), 0, 1);
-    const ay = std.math.clamp(fy - @as(f32, @floatFromInt(iy0)), 0, 1);
-    const h = std.math.lerp(
-        std.math.lerp(@as(f32, @floatFromInt(g_lava_heat[iy0][ix0])), @as(f32, @floatFromInt(g_lava_heat[iy0][ix1])), ax),
-        std.math.lerp(@as(f32, @floatFromInt(g_lava_heat[iy1][ix0])), @as(f32, @floatFromInt(g_lava_heat[iy1][ix1])), ax),
-        ay,
-    );
-    return @intFromFloat(h);
+/// How far up the heat off lava carries, in tiles.
+const kHeatRise = 7;
+
+/// The air over lava: hottest a little way above it, as there's more of it
+/// to look through the higher it's risen, then spreading and thinning.
+fn riseHeat(lava: *const [kWaterRows][kWaterCols]bool, out: *[kWaterRows][kWaterCols]u32) void {
+    const kernel = comptime blk: {
+        @setEvalBranchQuota(10000);
+        var k: [kHeatRise + 1][3]f32 = undefined;
+        for (&k, 0..) |*row, dy| {
+            const up: f32 = @floatFromInt(dy);
+            const strength = if (dy == 0) 0.7 else std.math.pow(f32, 1 - (up - 1) / kHeatRise, 1.6);
+            for (row, 0..) |*w, dx| {
+                const across = @as(f32, @floatFromInt(dx)) / (0.75 + 0.2 * up);
+                w.* = strength * @exp(-across * across);
+            }
+        }
+        break :blk k;
+    };
+    for (out, 0..) |*row, ty| for (row, 0..) |*o, tx| {
+        var hot: f32 = 0;
+        for (kernel, 0..) |weights, dy| {
+            if (ty + dy >= kWaterRows) break;
+            const under = &lava[ty + dy];
+            for (weights, 0..) |w, dx| {
+                if ((tx >= dx and under[tx - dx]) or (tx + dx < kWaterCols and under[tx + dx])) hot = @max(hot, w);
+            }
+        }
+        o.* = packWarmth(hot);
+    };
+}
+
+fn packWarmth(hot: f32) u32 {
+    return @as(u32, @intFromFloat(std.math.clamp(hot, 0, 1) * 255 + 0.5)) << 16;
+}
+
+/// How far the desert's heat blurs over what's between hot ground and cool,
+/// in tiles.
+const kHeatSpread = 2;
+
+/// The desert's air, as hot as the ground under it: sand and bare rock bake,
+/// the grass keeps cool. A few pixels of each tile's background say which;
+/// one that's all under a sprite or past the screen goes by its neighbors.
+fn findDesertHeat(pixels: [*]const u8, pitch: usize, f: *const GpuFrame) void {
+    const wx0 = f.cam_x - f.left;
+    g_lava_x0 = @divFloor(wx0, 8);
+    g_lava_y0 = @divFloor(f.cam_y, 8);
+    var bakes: [kWaterRows][kWaterCols]f32 = @splat(@splat(0));
+    var seen: [kWaterRows][kWaterCols]f32 = @splat(@splat(0));
+    for (0..kWaterRows) |ty| for (0..kWaterCols) |tx| {
+        const sx = (g_lava_x0 + @as(i32, @intCast(tx))) * 8 - wx0;
+        const sy = (g_lava_y0 + @as(i32, @intCast(ty))) * 8 - f.cam_y;
+        for ([_][2]i32{ .{ 1, 1 }, .{ 5, 1 }, .{ 3, 3 }, .{ 7, 3 }, .{ 1, 5 }, .{ 5, 5 }, .{ 3, 7 }, .{ 7, 7 } }) |o| {
+            const x = sx + o[0];
+            const y = sy + o[1];
+            if (x < 0 or y < 0 or x >= f.width or y >= f.height) continue;
+            const row: [*]align(1) const u32 = @ptrCast(pixels + @as(usize, @intCast(y)) * pitch);
+            const px = row[@intCast(x)];
+            if (px >> 24 == 0 or !backgroundAt(f, @intCast(x), @intCast(y))) continue;
+            seen[ty][tx] += 1;
+            if (looksBaked(px & 0xffffff)) bakes[ty][tx] += 1;
+        }
+    };
+    for (&g_warmth, 0..) |*row, ty| for (row, 0..) |*o, tx| {
+        var hot: f32 = 0;
+        var all: f32 = 0;
+        for (ty -| kHeatSpread..@min(ty + kHeatSpread + 1, kWaterRows)) |y| for (tx -| kHeatSpread..@min(tx + kHeatSpread + 1, kWaterCols)) |x| {
+            hot += bakes[y][x];
+            all += seen[y][x];
+        };
+        o.* = packWarmth(if (all > 0) hot / all else 1);
+    };
+}
+
+/// Sand's yellow or bare rock's brown, as red as it's green or nearly, and
+/// not the green of grass and cactuses or the gray of stone.
+pub fn looksBaked(px: u32) bool {
+    const r = (px >> 16) & 0xff;
+    const g = (px >> 8) & 0xff;
+    const b = px & 0xff;
+    return r * 8 >= g * 7 and r >= b + 0x18;
 }
 
 /// The colors the water's drawn in this frame, found in its full tiles,
@@ -2431,7 +2497,9 @@ fn waterAt(f: *const GpuFrame, x: usize, y: usize, px: u32, scene: bool) u32 {
     // wherever the tiles say (Swamp Palace's canals) or not (the water the
     // dam lets through, below its gate): all but steps going into it.
     const overlay = if (t.left) g_left_overlay else g_overlay_water;
-    if (overlay and !t.outside and !t.face and bg1Underneath(y * kMaxWidth + x) and isWaterColor(px)) t.depth = @max(t.depth, 2);
+    // And plainly blue: the brick walls round a canal, on BG1 too, come near
+    // enough to the colors of deep water over dark stone to pass for it.
+    if (overlay and !t.outside and !t.face and bg1Underneath(y * kMaxWidth + x) and isWaterColor(px) and looksLikeWater(px)) t.depth = @max(t.depth, 2);
     if (!scene) return if (t.depth != 0) 2 else 0;
     // A sprite drawn with the water's own color behind it (a lily pad) is
     // water there; the rest of it, and every other sprite, is left be.
@@ -3837,6 +3905,42 @@ test "too many lights keeps the ones that matter most" {
     var few = [_]Light{ .{ .x = 0, .y = 0, .radius = 5, .color = .{ 1, 1, 1 } }, .{ .x = 0, .y = 0, .radius = 50, .color = .{ 1, 1, 1 } } };
     try testing.expectEqual(@as(usize, 2), keepBrightest(&few, 3));
     try testing.expectEqual(@as(f32, 5), few[0].radius);
+}
+
+test "the heat off lava rises, spreads and thins" {
+    var lava: [kWaterRows][kWaterCols]bool = @splat(@splat(false));
+    var warmth: [kWaterRows][kWaterCols]u32 = undefined;
+    riseHeat(&lava, &warmth);
+    for (warmth) |row| for (row) |w| try testing.expectEqual(@as(u32, 0), w);
+    const x = 20;
+    const y = 20;
+    lava[y][x] = true;
+    riseHeat(&lava, &warmth);
+    // Hottest just over it, less and less the higher up, and gone past
+    // where it carries; none of it below.
+    try testing.expect(warmth[y - 1][x] > warmth[y][x]);
+    for (2..kHeatRise + 1) |up| try testing.expect(warmth[y - up][x] < warmth[y - up + 1][x]);
+    try testing.expectEqual(@as(u32, 0), warmth[y - kHeatRise - 1][x]);
+    try testing.expectEqual(@as(u32, 0), warmth[y + 1][x]);
+    // The same to either side, and wider, for how hot it is, the higher up.
+    try testing.expectEqual(warmth[y - 2][x - 1], warmth[y - 2][x + 1]);
+    const low = @as(f32, @floatFromInt(warmth[y - 1][x + 1])) / @as(f32, @floatFromInt(warmth[y - 1][x]));
+    const high = @as(f32, @floatFromInt(warmth[y - 5][x + 1])) / @as(f32, @floatFromInt(warmth[y - 5][x]));
+    try testing.expect(high > low);
+    // Right up against the edges of the grid.
+    lava[0][0] = true;
+    lava[kWaterRows - 1][kWaterCols - 1] = true;
+    riseHeat(&lava, &warmth);
+    try testing.expect(warmth[0][0] != 0 and warmth[kWaterRows - 1][kWaterCols - 1] != 0);
+}
+
+test "sand and bare rock bake; grass, cactuses and stone don't" {
+    try testing.expect(looksBaked(0xa89c40)); // sand
+    try testing.expect(looksBaked(0x907440)); // the desert's rock
+    try testing.expect(!looksBaked(0x489848)); // grass
+    try testing.expect(!looksBaked(0x205830)); // a cactus
+    try testing.expect(!looksBaked(0x808080)); // stone
+    try testing.expect(!looksBaked(0x000000)); // the screen faded out
 }
 
 test "lava is bright to dark red or orange with no blue, and not a flame's yellow" {

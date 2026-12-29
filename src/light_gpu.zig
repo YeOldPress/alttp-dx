@@ -43,6 +43,8 @@ const ApplyParams = extern struct {
     blooms: [lighting.kMaxBlooms][4]f32,
     wake: [lighting.kMaxWake][4]f32,
     tint: [4]f32,
+    soft: [4]f32,
+    lava: [3][4]f32,
     lights: [kMaxLights * 2][4]f32,
 };
 
@@ -84,13 +86,26 @@ var g_mask_h: c_int = 0;
 var g_map: ?*c.SDL_Texture = null;
 var g_map_w: c_int = 0;
 var g_map_h: c_int = 0;
+/// What liquid.zig worked out about the water and lava: how far from a
+/// bank, laid out as the mask is, and its colors, on a grid half as fine.
+var g_edge: ?*c.SDL_Texture = null;
+var g_edge_w: c_int = 0;
+var g_edge_h: c_int = 0;
+var g_soft: ?*c.SDL_Texture = null;
+var g_soft_w: c_int = 0;
+var g_soft_h: c_int = 0;
+/// How hot the air is, a pixel a tile.
+var g_air: ?*c.SDL_Texture = null;
+var g_air_w: c_int = 0;
+var g_air_h: c_int = 0;
 var g_out: ?*c.SDL_Texture = null;
 var g_out_w: c_int = 0;
 var g_out_h: c_int = 0;
-/// The mask the light map's state was made with, and the mask and light map
-/// the apply state was: their extra textures are fixed when they're made.
+/// The mask the light map's state was made with, and the textures the apply
+/// state was (the mask, the light map, the edges, the colors and the air):
+/// what a state reads is fixed when it's made.
 var g_map_bound: ?*c.SDL_Texture = null;
-var g_bound: [2]?*c.SDL_Texture = .{ null, null };
+var g_bound: [5]?*c.SDL_Texture = @splat(null);
 var g_frame_count: u32 = 0;
 
 fn makeShader(spirv: []const u8, msl: []const u8, samplers: u32) ?*c.SDL_GPUShader {
@@ -134,7 +149,7 @@ pub fn init(r: *c.SDL_Renderer) void {
     g_device = dev;
     g_formats = c.SDL_GetGPUShaderFormats(dev);
     g_map_shader = makeShader(@embedFile("shaders/light_map.frag.spv"), @embedFile("shaders/light_map.frag.msl"), 2);
-    g_apply_shader = makeShader(@embedFile("shaders/light_apply.frag.spv"), @embedFile("shaders/light_apply.frag.msl"), 3);
+    g_apply_shader = makeShader(@embedFile("shaders/light_apply.frag.spv"), @embedFile("shaders/light_apply.frag.msl"), 6);
     g_nearest = makeSampler(c.SDL_GPU_FILTER_NEAREST);
     g_linear = makeSampler(c.SDL_GPU_FILTER_LINEAR);
     if (g_map_shader == null or g_apply_shader == null or g_nearest == null or g_linear == null) {
@@ -158,8 +173,8 @@ pub fn destroy() void {
     g_apply_state = null;
     g_map_state = null;
     g_map_bound = null;
-    g_bound = .{ null, null };
-    for ([_]*?*c.SDL_Texture{ &g_mask, &g_map, &g_out }) |t| {
+    g_bound = @splat(null);
+    for ([_]*?*c.SDL_Texture{ &g_mask, &g_map, &g_edge, &g_soft, &g_air, &g_out }) |t| {
         if (t.*) |tex| c.SDL_DestroyTexture(tex);
         t.* = null;
     }
@@ -167,6 +182,12 @@ pub fn destroy() void {
     g_mask_h = 0;
     g_map_w = 0;
     g_map_h = 0;
+    g_edge_w = 0;
+    g_edge_h = 0;
+    g_soft_w = 0;
+    g_soft_h = 0;
+    g_air_w = 0;
+    g_air_h = 0;
     g_out_w = 0;
     g_out_h = 0;
     if (g_device) |dev| {
@@ -188,7 +209,9 @@ fn ensure(r: *c.SDL_Renderer, tex: *?*c.SDL_Texture, tw: *c_int, th: *c_int, w: 
         if (tex.*) |t| {
             // The new one may well land at the old one's address.
             if (g_map_bound == t) g_map_bound = null;
-            if (g_bound[0] == t or g_bound[1] == t) g_bound = .{ null, null };
+            for (g_bound) |b| {
+                if (b == t) g_bound = @splat(null);
+            }
             c.SDL_DestroyTexture(t);
         }
         tex.* = c.SDL_CreateTexture(r, format, access, w, h);
@@ -227,16 +250,16 @@ fn mapState(r: *c.SDL_Renderer, mask: *c.SDL_Texture) ?*c.SDL_GPURenderState {
     return g_map_state;
 }
 
-/// The apply state, made again when the mask or light map it reads has
-/// been made afresh.
-fn applyState(r: *c.SDL_Renderer, mask: *c.SDL_Texture, map: *c.SDL_Texture) ?*c.SDL_GPURenderState {
-    if (g_apply_state != null and g_bound[0] == mask and g_bound[1] == map) return g_apply_state;
+/// The apply state, made again when any of the textures it reads (the mask,
+/// the light map, the edges, the colors and the air) has been made afresh.
+fn applyState(r: *c.SDL_Renderer, reads: [5]?*c.SDL_Texture) ?*c.SDL_GPURenderState {
+    if (g_apply_state != null and std.meta.eql(g_bound, reads)) return g_apply_state;
     if (g_apply_state) |s| c.SDL_DestroyGPURenderState(s);
     g_apply_state = null;
-    const bindings = [2]c.SDL_GPUTextureSamplerBinding{
-        .{ .texture = gpuTexture(mask) orelse return null, .sampler = g_nearest },
-        .{ .texture = gpuTexture(map) orelse return null, .sampler = g_linear },
-    };
+    var bindings: [5]c.SDL_GPUTextureSamplerBinding = undefined;
+    for (&bindings, reads, 0..) |*b, t, i| {
+        b.* = .{ .texture = gpuTexture(t orelse return null) orelse return null, .sampler = if (i == 0) g_nearest else g_linear };
+    }
     var info = std.mem.zeroes(c.SDL_GPURenderStateCreateInfo);
     info.fragment_shader = g_apply_shader;
     info.num_sampler_bindings = bindings.len;
@@ -245,7 +268,7 @@ fn applyState(r: *c.SDL_Renderer, mask: *c.SDL_Texture, map: *c.SDL_Texture) ?*c
         std.debug.print("Lighting shader: {s}\n", .{c.SDL_GetError()});
         return null;
     };
-    g_bound = .{ mask, map };
+    g_bound = reads;
     return g_apply_state;
 }
 
@@ -271,10 +294,21 @@ pub fn apply(r: *c.SDL_Renderer, frame: *c.SDL_Texture, tex_w: c_int, tex_h: c_i
     const map = ensure(r, &g_map, &g_map_w, &g_map_h, w, h, c.SDL_PIXELFORMAT_RGBA64_FLOAT, c.SDL_TEXTUREACCESS_TARGET) orelse return null;
     const out = ensure(r, &g_out, &g_out_w, &g_out_h, w * s, h * s, c.SDL_PIXELFORMAT_ARGB8888, c.SDL_TEXTUREACCESS_TARGET) orelse return null;
     const map_state = mapState(r, mask) orelse return null;
-    const state = applyState(r, mask, map) orelse return null;
+    // Always there to be bound, whether there's water, lava or heat or not.
+    const edge = ensure(r, &g_edge, &g_edge_w, &g_edge_h, tex_w, tex_h, c.SDL_PIXELFORMAT_ARGB8888, c.SDL_TEXTUREACCESS_STREAMING) orelse return null;
+    const soft = ensure(r, &g_soft, &g_soft_w, &g_soft_h, @divTrunc(w, 2) + 1, @divTrunc(h, 2) + 1, c.SDL_PIXELFORMAT_ARGB8888, c.SDL_TEXTUREACCESS_STREAMING) orelse return null;
+    const air = ensure(r, &g_air, &g_air_w, &g_air_h, lighting.kWarmthCols, lighting.kWarmthRows, c.SDL_PIXELFORMAT_ARGB8888, c.SDL_TEXTUREACCESS_STREAMING) orelse return null;
+    const state = applyState(r, .{ mask, map, edge, soft, air }) orelse return null;
 
     const area = c.SDL_Rect{ .x = 0, .y = 0, .w = w, .h = h };
     if (!c.SDL_UpdateTexture(mask, &area, f.mask.ptr, w * 4)) return null;
+    if (f.warmth) |warmth| {
+        if (!c.SDL_UpdateTexture(air, null, warmth.ptr, lighting.kWarmthCols * 4)) return null;
+    }
+    if (f.liquid) |l| {
+        if (!c.SDL_UpdateTexture(edge, &area, l.edge.ptr, w * 4)) return null;
+        if (!c.SDL_UpdateTexture(soft, null, l.soft.ptr, @intCast(l.soft_w * 4))) return null;
+    }
 
     const before = c.SDL_GetRenderTarget(r);
     defer _ = c.SDL_SetRenderTarget(r, before);
@@ -320,7 +354,7 @@ pub fn apply(r: *c.SDL_Renderer, frame: *c.SDL_Texture, tex_w: c_int, tex_h: c_i
         .look = .{ g_overbright, if (simple()) 0 else g_glow, @floatFromInt(g_frame_count % 4096), f.ambient },
         .weather = .{ f.flash * lighting.kFlashStrength, 0, 0, 0 },
         .water = .{ if (!f.water) 0 else if (f.indoors) 1 else 2, @floatFromInt(f.tick % (1 << 20)), @floatFromInt(f.cam_x - f.left), @floatFromInt(f.cam_y) },
-        .heat = .{ if (f.heat) 1 else 0, @floatFromInt(f.tick % (1 << 20)), @floatFromInt(f.cam_x - f.left), @floatFromInt(f.cam_y) },
+        .heat = .{ if (f.heat) 1 else 0, f.warmth_off[0], f.warmth_off[1], if (simple()) 0 else 1 },
         .fx = .{ if (f.lava) 1 else 0, @floatFromInt(f.nshocks), @floatFromInt(f.nmirrors), @floatFromInt(f.nwake) },
         .shocks = shocks: {
             var list = std.mem.zeroes([lighting.kMaxShocks][4]f32);
@@ -344,6 +378,14 @@ pub fn apply(r: *c.SDL_Renderer, frame: *c.SDL_Texture, tex_w: c_int, tex_h: c_i
             break :wake list;
         },
         .tint = .{ if (simple()) g_warmth * 0.5 else g_warmth, if (simple() or f.ambient >= 1) 0 else g_figures, if (f.indoors and f.ambient < 1) f.ambient * 0.5 else 0, 0 },
+        .soft = if (f.liquid) |l| .{ l.off[0], l.off[1], 1 / @as(f32, @floatFromInt(l.soft_w)), 1 / @as(f32, @floatFromInt(l.soft_h)) } else @splat(0),
+        .lava = if (f.liquid) |l| .{
+            // The lava's glow on what's round it, and Lighting Quality's
+            // say in how fine the water's and lava's detail is.
+            .{ l.lava[0][0], l.lava[0][1], l.lava[0][2], if (f.lava_hd and !f.water) 1 else 0 },
+            .{ l.lava[1][0], l.lava[1][1], l.lava[1][2], if (simple()) 0 else 1 },
+            .{ l.lava[2][0], l.lava[2][1], l.lava[2][2], 0 },
+        } else @splat(@splat(0)),
         .lights = lights,
     };
     _ = c.SDL_SetGPURenderStateFragmentUniforms(state, 0, &ap, @sizeOf(ApplyParams));

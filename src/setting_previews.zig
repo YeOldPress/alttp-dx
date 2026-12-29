@@ -28,7 +28,7 @@ const fileio = @import("fileio.zig");
 const kDir = "previews";
 const kStamp = "previews/stamp.txt";
 /// Bumped when the pictures themselves change, to take them again.
-const kFormat = "4";
+const kFormat = "5";
 const kAssets = "zelda3_assets.dat";
 /// Frames from power-on to a room's picture: through the intro's setup,
 /// the room's loading and its fade in, with the torches well alight.
